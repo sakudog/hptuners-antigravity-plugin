@@ -1,0 +1,124 @@
+# Quick Start Guide — HP Tuners Log Analyzer & MAF Tuner
+
+This guide walks you step-by-step through installing the plugin, configuring your VCM Scanner channels, running either the Antigravity AI co-pilot or the standalone PowerShell binary `.hpl` decoder, and dialing in MAF, PE, and Spark safely one iteration at a time.
+
+---
+
+## 1. Install in Antigravity (Windows — No Python Required)
+
+### Option A — Clone From GitHub (Recommended)
+Open PowerShell and run:
+```powershell
+git clone https://github.com/sakudog/hptuners-antigravity-plugin.git "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning"
+```
+To pull updates later:
+```powershell
+git -C "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning" pull
+```
+
+### Option B — Download ZIP (No Git Needed)
+1. Click **Code → Download ZIP** on [github.com/sakudog/hptuners-antigravity-plugin](https://github.com/sakudog/hptuners-antigravity-plugin).
+2. Extract the contents directly into:
+   ```text
+   C:\Users\<YourUsername>\.gemini\config\plugins\hptuners-tuning\
+   ```
+3. **Verify the folder layout** (avoid double-nesting `hptuners-tuning\hptuners-tuning\`!):
+   ```text
+   C:\Users\<YourUsername>\.gemini\config\plugins\hptuners-tuning\
+   ├── plugin.json          <-- MUST sit directly in this folder
+   ├── README.md
+   ├── QUICKSTART.md
+   ├── VEHICLE_PROFILE.md
+   ├── .gitignore
+   ├── assets\logo.png
+   └── skills\hptuners-maf-tuning\
+       ├── SKILL.md
+       └── scripts\parse_hpl.ps1
+   ```
+
+### Enable Plugins in Antigravity
+1. Open **Antigravity → Customizations / Plugins** and confirm **`hptuners-tuning`** is toggled **ON**.
+2. *(Optional — Recommended)* Install the **Google Sheets** plugin from the Antigravity Marketplace if you want the agent to maintain versioned `V1 / V2 / V3` copy-paste MAF and Spark tables automatically.
+
+---
+
+## 2. How to Use the Tools Included
+
+### Recommended Project Workspace Layout
+Keep each vehicle's tuning files easy to inspect by organizing your build folder into three subfolders:
+```text
+<project-folder>\
+├── LOGS\        <-- Drop VCM Scanner .hpl logs here (both saved & AutoSave .hpl files)
+├── TUNES\       <-- Your .hpt tune backups and revision notes
+└── ARTIFACTS\   <-- Generated MAF CSVs, analysis reports (.md), and exported log CSVs
+```
+
+### Tool 1: AI Tuning Co-Pilot (Antigravity Chat — Primary Workflow)
+You do **not** have to export CSVs from VCM Scanner or run scripts manually:
+1. Capture a clean datalog in **HP Tuners VCM Scanner** (`.hpl`).
+   - *Accidentally unplugged the cable before saving?* Check `Documents\HP Tuners\VCM Scanner\Logs` (or `OneDrive\Documents\HP Tuners\VCM Scanner\Logs`) — `parse_hpl.ps1` natively recovers VCM Scanner's unsaved `SS` AutoSave `.hpl` files too!
+2. Drag-and-drop your `.hpl` file into Antigravity chat (or point to it in `\LOGS`) along with your filled-in **[VEHICLE_PROFILE.md](./VEHICLE_PROFILE.md)**.
+3. The agent will:
+   - Decode the binary `.hpl` natively and verify byte-exact block integrity
+   - Audit closed-loop STFT+LTFT trims, wideband Lambda error, FPCM fuel pressure, IDC %, knock retard, and `KLF`
+   - Produce damped, strictly monotonic, paste-ready **VCM Editor** MAF and Spark table edits (and optionally append versioned `V1 / V2 / V3` blocks into your Google Sheet)
+
+### Tool 2: Standalone PowerShell Binary `.hpl` Decoder (`parse_hpl.ps1`)
+Run the native C#/PowerShell decoder directly from PowerShell anytime:
+
+```powershell
+# Decode a GM E38 / E67 log (150 Hz MAF bins)
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\parse_hpl.ps1" `
+  -Path "C:\path\to\project\LOGS\street_log.hpl" -MafStep 150
+
+# Decode a GM P01 / P59 Gen III log (125 Hz MAF bins) + export full time-aligned CSV
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\parse_hpl.ps1" `
+  -Path "C:\path\to\project\LOGS\gen3_log.hpl" -MafStep 125 `
+  -ExportCsv "C:\path\to\project\ARTIFACTS\gen3_log.csv"
+
+# Override wideband channel or scaling mode (if logging gas-scale AFR instead of Lambda)
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\parse_hpl.ps1" `
+  -Path "C:\path\to\project\LOGS\wot_log.hpl" -MafStep 150 `
+  -WidebandCh 2 -WidebandMode lambda
+```
+
+**CLI Flags:**
+| Flag | Default | Purpose |
+| :--- | :--- | :--- |
+| `-Path` | *(required)* | Path to binary `.hpl` log (supports both standard `HPT ` and VCM Scanner AutoSave `SS` logs) |
+| `-MafStep` | `150` | MAF frequency bin step (`150` Hz for E38/E67, `125` Hz for P01/P59) |
+| `-MinEct` | `75.0` | Minimum coolant temp (°C) for steady-state closed-loop MAF histogram |
+| `-MaxDTps` | `3.0` | Max frame-to-frame TPS delta (`%`) to filter tip-in/tip-out transients |
+| `-WidebandCh` | `-1` (auto) | Force a specific `ChIdx` for wideband O2 |
+| `-WidebandMode` | `auto` | `auto`, `lambda`, `eq`, `afr1465`, or `afr1470` |
+| `-CmdEqCh` | `-1` (auto) | Override auto-detected Commanded EQ Ratio / Lambda channel |
+| `-EthanolCh` | `-1` (auto) | Override auto-detected Flex Fuel / Alcohol % channel |
+| `-ExportCsv` | `""` | Write full time-aligned decoded channels to CSV for custom analysis/graphing |
+
+---
+
+## 3. Recommended VCM Scanner Channel List (E38 / LS3 / LS7 / LSA)
+Keep your channel count lean (~20 Hz effective polling) and include:
+- **Core Engine & Load:** Engine RPM (`12`), Vehicle Speed (`13`), MAP (`11`), Dynamic Cylinder Airmass (`2321`), MAF Frequency (`2301`), MAF Airflow (`16`), ECT (`2124`), IAT (`2127`), Pedal (`2114`), ETC TPS (`2111`), Oil Pressure (`2120`), Battery Voltage (`2100`)
+- **Fueling & Wideband:** Commanded Lambda/EQ (`68`), Commanded AFR Hi-Res (`6001`), Wideband Lambda (e.g., AEM OBD2 CAN `36`), STFT B1/B2 (`6`/`8`), LTFT B1/B2 (`7`/`9`), O2 B1S1/B2S1 (`6100`/`6102`), Injector Pulse Width B1/B2 (`6200`/`6201`), Alcohol % (`6020`)
+- **FPCM (If Equipped):** Fuel Rail Pressure (`10`), Desired Fuel Pressure (`6510`), Fuel Pressure Requested (`6511`), Fuel Pump Commanded DC (`6506`)
+- **Spark & Knock:** Timing Advance (`14`), Base Spark Advance (`2510`), Knock Retard (`2630`), Knock Learn Factor (`2610`), Burst Knock Retard (`2641`), IAT Spark (`2513`), Flex Fuel Spark (`2522`), Torque Mgmt Spark Retard (`2517`)
+
+---
+
+## 4. Recommended 5-Step Tuning Order
+1. **Verify Channels & Baseline Health:** Confirm wideband reads native Lambda ($\lambda$), ethanol % is stable, Bank 1 vs. Bank 2 trims match (no header leak), and fuel/oil pressure are healthy.
+2. **Closed-Loop MAF (`Idle → Cruise`, STFT + LTFT):** Drive 15–20 minutes warmed up (`ECT >= 75°C`) across steady throttle/gears. Apply damped `50–75%` corrections until mean total trim converges inside **±1–2%**.
+3. **WOT / Upper MAF (`PE Active`, Wideband λ):** Verify `COT` is disabled (or accounted for) and `PE Delay = 0.0 s`. Make clean 3rd/4th-gear sweeps on a **≥ 1/2 tank** of fuel. Check FPCM pressure and IDC first, then dial upper MAF Hz cells so measured λ tracks commanded λ cleanly.
+4. **WOT Spark (`Timing High Octane`):** Only tune spark *after* WOT fueling is dialed and safe. Aim for **`0.0°` KR** and **`KLF = 0.00`** on your everyday pump octane (e.g., 93) across sustained high-gear pulls.
+5. **Part-Throttle & Flex Fuel Polish:** Clean up any mild part-throttle stoich KR pockets (`0.60–0.72 g/cyl`), then validate ethanol blends (`E30–E85`) with your Flex Fuel spark & PE alcohol tables.
+
+---
+
+## 5. Golden Safety Rules
+- **Always review changes in VCM Editor Compare view** before flashing.
+- **Never do WOT pulls on `< 1/4` tank** — fuel slosh under hard acceleration can cause sudden fuel-pressure drops and lean spikes.
+- **Post-Cat Wideband Warning:** A wideband mounted *behind* a catalytic converter typically reads `~0.015–0.030 λ` (`~0.20–0.45` gas AFR) **leaner** than true pre-cat combustion at WOT. Do not chase aggressive lean targets until the wideband bung is pre-cat.
+- **E38 Positive LTFT Carry-Over:** On GM E38 ECMs, positive LTFTs carry into WOT (adding fuel), while negative LTFTs clamp to `0%`. Always get closed-loop MAF close to `0%` before finalizing WOT MAF.
+- **Never disable Knock Sensors or IAT Spark** — keep them active as your safety net.
+- **Keep `.gitignore` intact** if you fork this repo — never commit personal `.hpl` datalogs or `.hpt` tune files to a public repository.

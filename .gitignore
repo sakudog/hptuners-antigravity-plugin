@@ -1,0 +1,15 @@
+# Never commit personal HP Tuners datalogs, tune files, or exported telemetry
+*.hpl
+*.hpt
+*.csv
+*.tsv
+*.log
+*.zip
+*.xlsx
+*.json
+!plugin.json
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,2 +1,45 @@
-# hptuners-antigravity-plugin
-HP Tuners VCM Scanner (.hpl) Binary Log Analyzer &amp; GM MAF/WOT/Spark Tuning Plugin for Antigravity (v1.1.0 — Windows Native, Zero Python, E38/E67 &amp; P01/P59, Flex Fuel &amp; AutoSave Recovery)
+<p align="center">
+  <img src="./assets/logo.png" alt="HP Tuners Log Analyzer & MAF Tuner" width="160" />
+</p>
+
+# HP Tuners Log Analyzer & MAF Tuner (Antigravity Plugin)
+
+A native Windows AI tuning co-pilot for **HP Tuners VCM Scanner & VCM Editor** — decodes binary **`.hpl`** datalogs directly with **zero Python dependencies and zero manual CSV exports**. Built for GM **E38 / E67** (LS3, LS7, LSA, Gen IV trucks) and **P01 (`0411`) / P59** (Gen III LS1/LS6/LQ4/LQ9) platforms, NA or forced induction, pump gas or Flex Fuel.
+
+## What It Does
+- **Native Binary `.hpl` Decoder (`scripts/parse_hpl.ps1`):** Decompresses HP Tuners `CDG` binary blocks directly in PowerShell/C# with byte-exact verification (`exactBlocks=True`) — **including unsaved/cable-disconnected VCM Scanner AutoSave (`SS`) `.hpl` files**.
+- **Flex Fuel–Safe Lambda & EQ Math:** Always computes MAF error in true **Lambda ($\lambda$) / Equivalence Ratio ($\phi$)** so variable ethanol blends (E10–E85 via GM/DSX Flex Fuel sensors) never skew fueling math, with automatic AEM OBD2 CAN (`PID 36`) wideband detection and transport-lag alignment.
+- **Closed-Loop & WOT MAF Calibration (`150 Hz` E38/E67 & `125 Hz` P01/P59):** Generates hit-filtered steady-state STFT+LTFT histograms (excluding DFCO/coasting/transients) and settled PE wideband histograms with damped, strictly monotonic paste-ready VCM Editor corrections.
+- **WOT Spark, Knock & Knock Learn Factor (`KLF`) Diagnostics:** Separates real high-load/peak-torque knock from part-throttle stoich roll-on knock and shift/torque-management retard, tracking Base Spark, Flex Fuel Spark Adder, IAT Spark, Burst Knock, and `KLF` across every pull.
+- **Fuel System & Mechanical Health Checks:** Audits FPCM `Desired` vs. `Actual` fuel rail pressure, Injector Duty Cycle (`IDC %`), Bank 1 vs. Bank 2 trim splits (header/collector leak detection), oil pressure, battery voltage, and idle airflow.
+- **Clean Project Workspace Layout (`\LOGS`, `\TUNES`, `\ARTIFACTS`):** Keeps each vehicle build organized locally and in optional Google Sheets/Drive revision logs.
+
+---
+
+## Install in Antigravity (Windows)
+
+### Option A — Clone Directly From GitHub (Recommended)
+```powershell
+git clone https://github.com/sakudog/hptuners-antigravity-plugin.git "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning"
+```
+To pull future updates:
+```powershell
+git -C "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning" pull
+```
+
+### Option B — Download & Unzip
+1. Click **Code → Download ZIP** and extract into:
+   ```text
+   C:\Users\<YourUsername>\.gemini\config\plugins\hptuners-tuning\
+   ```
+   *(Make sure `plugin.json` sits directly inside that `hptuners-tuning\` folder.)*
+2. Open **Antigravity → Customizations / Plugins** and verify **`hptuners-tuning`** is enabled.
+3. *(Optional)* Install the **Google Sheets** plugin from the Antigravity Marketplace if you want live `V1 / V2 / V3` MAF and Spark revision tracking.
+
+---
+
+## Next Steps
+- Read **[QUICKSTART.md](./QUICKSTART.md)** for full tool usage, standalone PowerShell CLI flags, recommended VCM Scanner channels, and the 5-step tuning workflow.
+- Copy the blank template in **[VEHICLE_PROFILE.md](./VEHICLE_PROFILE.md)** into your first chat so the agent tailors bin spacing, wideband scaling, and safety checks to your exact build.
+
+> **Safety Disclaimer:** Always inspect every table edit in VCM Editor (**Compare** view) before writing to an ECM. Never disable knock sensors or safety protections, and never flash another vehicle's calibration onto your ECM.
