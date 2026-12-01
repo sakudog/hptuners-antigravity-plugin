@@ -1,7 +1,7 @@
 {
   "name": "hptuners-tuning",
   "displayName": "HP Tuners Log Analyzer & MAF Tuner",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "logo": "assets/logo.png",
   "description": "Decode binary HP Tuners VCM Scanner (.hpl) datalogs natively on Windows (zero Python required) — including unsaved/crash-recovered VCM Scanner autosave logs. Computes closed-loop (STFT+LTFT) and wideband Lambda MAF correction histograms, Flex Fuel Lambda/EQ math, FPCM fuel pressure & IDC audits, and WOT/part-throttle spark & Knock Learn Factor diagnostics for GM E38/E67 and P01/P59 ECMs.",
   "suggestedPrompts": [

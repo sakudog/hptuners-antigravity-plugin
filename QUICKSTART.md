@@ -107,16 +107,18 @@ Keep your channel count lean (~20 Hz effective polling) and include:
 ---
 
 ## 4. Recommended 5-Step Tuning Order
-1. **Verify Channels & Baseline Health:** Confirm wideband reads native Lambda ($\lambda$), ethanol % is stable, Bank 1 vs. Bank 2 trims match (no header leak), and fuel/oil pressure are healthy.
+1. **Verify Channels, Pre-E85 Tables & Baseline Health:** Confirm wideband reads native Lambda ($\lambda$), ethanol % is stable, Bank 1 vs. Bank 2 trims match (no header leak), and fuel/oil pressure are healthy. On **E38 Flex Fuel** builds, also inspect **`[ECM] 12300 - Stoich AFR`** (`0–100%` Alcohol) and **`Spark Advance Flex Fuel`** *before* driving on E50–E85 (see safety notes below).
 2. **Closed-Loop MAF (`Idle → Cruise`, STFT + LTFT):** Drive 15–20 minutes warmed up (`ECT >= 75°C`) across steady throttle/gears. Apply damped `50–75%` corrections until mean total trim converges inside **±1–2%**.
 3. **WOT / Upper MAF (`PE Active`, Wideband λ):** Verify `COT` is disabled (or accounted for) and `PE Delay = 0.0 s`. Make clean 3rd/4th-gear sweeps on a **≥ 1/2 tank** of fuel. Check FPCM pressure and IDC first, then dial upper MAF Hz cells so measured λ tracks commanded λ cleanly.
 4. **WOT Spark (`Timing High Octane`):** Only tune spark *after* WOT fueling is dialed and safe. Aim for **`0.0°` KR** and **`KLF = 0.00`** on your everyday pump octane (e.g., 93) across sustained high-gear pulls.
-5. **Part-Throttle & Flex Fuel Polish:** Clean up any mild part-throttle stoich KR pockets (`0.60–0.72 g/cyl`), then validate ethanol blends (`E30–E85`) with your Flex Fuel spark & PE alcohol tables.
+5. **Flex Fuel Validation (`E50–E85`) & Part-Throttle Polish:** Before doing WOT pulls on high ethanol, verify **`[ECM] 12300 - Stoich AFR`** (if E50–E85 shifts uniformly `+2.5–3.5%` lean across all Hz bins while gas MAF is `0%`, fix it in `Stoich AFR` `E25–E100` — never corrupt your gas MAF!) and zero out light/mid-load stoich (`0.08–0.72 g/cyl`) in **`Spark Advance Flex Fuel`** so Ethanol only adds timing under high load (`0.84+ g/cyl`).
 
 ---
 
 ## 5. Golden Safety Rules
-- **Always review changes in VCM Editor Compare view** before flashing.
+- **Always review changes in VCM Editor Compare view** before flashing (you can ask the agent to load any revised table straight to your Windows clipboard for one-click `Ctrl+V` pasting into VCM Editor!).
+- **Check E38 `Stoich AFR` & `Spark Advance Flex Fuel` BEFORE E50–E85 pulls:** Factory linear `Stoich AFR` (`14.68 → 8.98`) commonly runs `+2.5–3.5%` lean on E50–E85 due to ethanol density vs. volume-% math and pump blend variance, and factory `+2°` light-load Flex Spark causes part-throttle KR past MBT.
+- **Never tune E85 timing "until it knocks" on the street:** High-octane ethanol stops knocking well past MBT — stop conservatively near known platform MBT without a dyno.
 - **Never do WOT pulls on `< 1/4` tank** — fuel slosh under hard acceleration can cause sudden fuel-pressure drops and lean spikes.
 - **Post-Cat Wideband Warning:** A wideband mounted *behind* a catalytic converter typically reads `~0.015–0.030 λ` (`~0.20–0.45` gas AFR) **leaner** than true pre-cat combustion at WOT. Do not chase aggressive lean targets until the wideband bung is pre-cat.
 - **E38 Positive LTFT Carry-Over:** On GM E38 ECMs, positive LTFTs carry into WOT (adding fuel), while negative LTFTs clamp to `0%`. Always get closed-loop MAF close to `0%` before finalizing WOT MAF.

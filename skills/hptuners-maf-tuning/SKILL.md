@@ -21,6 +21,20 @@ Keep each vehicle build organized into three clean subfolders under its project 
 
 ## Workflow
 
+### Step 0: Pre-E85 / Flex Fuel & E38 Calibration Intake Check (ALWAYS CHECK BEFORE E50–E85 TEST DRIVES)
+Whenever tuning a Flex Fuel GM **E38 / E67** vehicle (especially *before* switching from pump gas `E0–E20` to `E50–E85` test drives or WOT pulls), request and audit these calibration tables in VCM Editor upfront:
+1. **`[ECM] 12300 - Stoich AFR` (`Fuel → General → Stoich AFR`, `0–100%` Alcohol):**
+   - **Why check upfront:** GM's factory linear `Stoich AFR` curve (`~14.68` @ E0 → `~8.98` @ E100) treats ethanol volume % linearly rather than mass-density-weighted stoichiometry (ethanol is denser than gasoline: `0.789` vs `~0.740 g/mL`, causing `~0.7–0.9%` lean error at E50–E65 by physics alone) and ignores real-world pump E85/gasoline blend variance. Even when pump-gas MAF trims are dead-on `0%`, high-ethanol blends (`E50–E85`) routinely shift **`+2.5% to +3.5%` leaner uniformly across all Hz bands**.
+   - **How to fix cleanly (NEVER corrupt a dialed gas MAF table for an ethanol shift!):** Once pump-gas (`E0–E20`) MAF is dialed, leave `0.0–18.8%` untouched in `Stoich AFR` and verify/correct `E25–E100%` (typically `~-2% to -3%` lower stoich across `E56–E100`, smoothly blended from `E25–E50`) before doing WOT pulls on E50–E85.
+2. **`Spark Advance Flex Fuel` (`Spark → Advance → Flex Fuel`):**
+   - **Part-Throttle KR Trap:** Many base Flex Fuel tables add `+2.0°` everywhere from `0.08–0.80 g/cyl`, pushing high-compression NA engines (LS3/LS7) past MBT (`35°–40°`) into `1°–2°` stoich cruise KR on E50–E85 for zero power gain.
+   - **Pre-drive fix:** Zero out (`0.0°`) light/mid-load stoich cells (`0.08–0.72 g/cyl`), taper smoothly through `0.76–0.84 g/cyl`, and apply the full Ethanol spark adder strictly at high load (`0.84–1.36 g/cyl`).
+   - **Never tune E85 WOT timing "until it knocks" on the street:** High-octane ethanol stops knocking well past MBT; stop ~`1°–1.5°` below known platform MBT without a chassis dyno.
+3. **`COT`, `PE`, `FPCM` & Ported-TB `P0121` Check:**
+   - Confirm **`COT`** status (disable or account for it before WOT MAF tuning) and **`PE Delay = 0.0 s`**.
+   - Monitor **FPCM `Desired` vs. `Actual` fuel rail pressure** when stepping up to E50–E85 (~30% higher fuel flow can reveal high-RPM pressure sag before IDC maxes out).
+   - On **ported throttle body** E38 builds throwing nuisance **`P0121`** (TPS-vs-MAP rationality), adjust `P0121 Min/Max MAP` (`0` / `100 kPa`) if exposed, or on newer E38 OSs (e.g., `12656198`) set **`Engine Diagnostics → DTCs → P0121`** to **`3 - No Error Reported`** (uncheck SES) while keeping `P0101`, `P0106`, `P0068`, `P2101`, and TPS voltage faults (`P0122/P0123/P0222/P0223`) enabled.
+
 ### Step 1: Decode and Inspect the `.hpl` Log
 Run the bundled PowerShell/C# parser on the `.hpl` file:
 
@@ -75,6 +89,7 @@ Structure the interpretation clearly for the tuner:
 4. **Idle, Airflow, & Mechanical Health:**
    - Idle RPM stability, MAP kPa, spark swing, IAC / ETC throttle %, Base Running Airflow vs LTIT/adaptive idle trims.
    - Misfire counters, battery/charging voltage, ECT/IAT/oil/trans temps (and trans shift times / TCC slip if auto).
-5. **Paste-Special Multipliers & Revision Tracking:**
-   - Offer (or output) clean paste-special correction multipliers (e.g., `0.94` for `-6%` or `+3.2%` multiply-by-%) aligned to the ECM's exact MAF Hz table.
+5. **Paste-Special Multipliers, Direct Clipboard Loading & Revision Tracking:**
+   - Offer (or output) clean paste-special correction multipliers (e.g., `0.94` for `-6%` or `+3.2%` multiply-by-%) or full tab-delimited VCM Editor grids aligned to the ECM's exact axes.
+   - On Windows, offer to load each revised table (`MAF`, `Timing High Octane`, `Stoich AFR`, `Spark Advance Flex Fuel`) straight onto the user's clipboard via `Set-Clipboard` so they can click the top-left cell in VCM Editor and press `Ctrl+V`, then verify in **Compare → View Comparison Log**.
    - If inside a vehicle project workspace with prior reports, compare current revision trims against the previous revision to confirm convergence toward **±2%**.

@@ -12,6 +12,8 @@ A native Windows AI tuning co-pilot for **HP Tuners VCM Scanner & VCM Editor** â
 - **Closed-Loop & WOT MAF Calibration (`150 Hz` E38/E67 & `125 Hz` P01/P59):** Generates hit-filtered steady-state STFT+LTFT histograms (excluding DFCO/coasting/transients) and settled PE wideband histograms with damped, strictly monotonic paste-ready VCM Editor corrections.
 - **WOT Spark, Knock & Knock Learn Factor (`KLF`) Diagnostics:** Separates real high-load/peak-torque knock from part-throttle stoich roll-on knock and shift/torque-management retard, tracking Base Spark, Flex Fuel Spark Adder, IAT Spark, Burst Knock, and `KLF` across every pull.
 - **Fuel System & Mechanical Health Checks:** Audits FPCM `Desired` vs. `Actual` fuel rail pressure, Injector Duty Cycle (`IDC %`), Bank 1 vs. Bank 2 trim splits (header/collector leak detection), oil pressure, battery voltage, and idle airflow.
+- **Pre-E85 E38 Calibration Audit (`Stoich AFR` & `Flex Fuel Spark`):** Proactively checks `[ECM] 12300 - Stoich AFR` (fixing factory linear volume-% lean shifts on E50â€“E85 without corrupting a dialed gas MAF), zeros light-load `Spark Advance Flex Fuel` part-throttle KR traps, and flags ported-TB `P0121` rationality settings before test drives.
+- **Direct-to-Clipboard VCM Editor Pasting (`Ctrl+V` Ready):** Loads revised `MAF`, `Timing High Octane`, `Stoich AFR`, and `Flex Fuel Spark` tables straight to your Windows clipboard for 2-second pasting into VCM Editor.
 - **Clean Project Workspace Layout (`\LOGS`, `\TUNES`, `\ARTIFACTS`):** Keeps each vehicle build organized locally and in optional Google Sheets/Drive revision logs.
 
 ---
