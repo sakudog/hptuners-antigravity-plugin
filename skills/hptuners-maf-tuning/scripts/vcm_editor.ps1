@@ -170,6 +170,8 @@ function Focus-VcmWindow($proc) {
     }
     [VcmWin32]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
     Start-Sleep -Milliseconds 120
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Start-Sleep -Milliseconds 80
 }
 
 function Click-RectCenter($rect) {
@@ -193,7 +195,49 @@ function Get-OpenTableWindows($root) {
     $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
     $list = New-Object System.Collections.ArrayList
     foreach ($w in $wins) { [void]$list.Add($w) }
+    if ($list.Count -eq 0) {
+        # VCM Editor Beta 5.3.x strips AutomationId='TableEditorForm'; match MDI child Windows containing FlexGrid
+        $winCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window
+        )
+        $fgCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty, 'FlexGrid'
+        )
+        foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $winCond)) {
+            if ($w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $fgCond)) {
+                [void]$list.Add($w)
+            }
+        }
+    }
     return ,$list
+}
+
+function Get-ParameterGroupWindow($root, [string]$expectedName = '') {
+    $gw = $root.FindFirst(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ParameterGroupForm'))
+    )
+    if ($gw) { return $gw }
+    # VCM Editor Beta 5.3.x strips AutomationId='ParameterGroupForm'; match MDI child Window containing TabItems
+    $winCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window
+    )
+    $tabCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem
+    )
+    $knownCats = @('Engine', 'Engine Diag', 'Trans', 'Trans Diag', 'Fuel Sys', 'System', 'Speedo', 'OS')
+    $candidates = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $winCond))
+    if (-not [string]::IsNullOrWhiteSpace($expectedName)) {
+        $exact = $candidates | Where-Object { $_.Current.Name -eq $expectedName } | Select-Object -First 1
+        if ($exact) { return $exact }
+    }
+    foreach ($c in $candidates) {
+        if ($knownCats -contains $c.Current.Name) { return $c }
+    }
+    foreach ($c in $candidates) {
+        if ($c.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $tabCond)) { return $c }
+    }
+    return $null
 }
 
 function Resolve-TableWindow($root, [string]$matchText) {
@@ -222,19 +266,15 @@ function Read-FlexGrid($tableWin) {
         throw "FlexGrid not found inside '$($tableWin.Current.Name)'."
     }
 
-    # Try to read unit label on toolStrip1
+    # Try to read unit label on toolStrip1 (or fallback Hyperlink in Beta 5.3.x)
     $units = ''
     $ts1 = $tableWin.FindFirst(
         [System.Windows.Automation.TreeScope]::Descendants,
         (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'toolStrip1'))
     )
-    if ($ts1) {
-        $unitLink = $ts1.FindFirst(
-            [System.Windows.Automation.TreeScope]::Children,
-            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink))
-        )
-        if ($unitLink) { $units = $unitLink.Current.Name }
-    }
+    $hlCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)
+    $unitLink = if ($ts1) { $ts1.FindFirst([System.Windows.Automation.TreeScope]::Children, $hlCond) } else { $tableWin.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $hlCond) }
+    if ($unitLink) { $units = $unitLink.Current.Name }
 
     $rows = $grid.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
     $matrix = New-Object System.Collections.ArrayList
@@ -291,10 +331,7 @@ switch ($Action) {
     'status' {
         $tables = Get-OpenTableWindows $root
         $tableNames = @($tables | ForEach-Object { $_.Current.Name })
-        $engWin = $root.FindFirst(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ParameterGroupForm'))
-        )
+        $engWin = Get-ParameterGroupWindow $root
         $exePath = try { $proc.MainModule.FileName } catch { '' }
         $edition = if ($exePath -match 'Beta' -or $proc.MainWindowTitle -match 'Beta') { 'Beta' } else { 'Stable' }
         $res = [ordered]@{
@@ -331,21 +368,36 @@ switch ($Action) {
                 [System.Windows.Automation.TreeScope]::Descendants,
                 (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'toolStripEdit'))
             )
+            $catCtrl = $null
             if ($tsEdit) {
                 $catCtrl = $tsEdit.FindFirst(
                     [System.Windows.Automation.TreeScope]::Children,
                     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Category))
                 )
-                if (-not $catCtrl) { throw "Category '$Category' not found on toolStripEdit." }
+            }
+            if (-not $catCtrl) {
+                # VCM Editor Beta 5.3.x removes AutomationId='toolStripEdit'; toggleable toolbar items are Button (unchecked) or CheckBox (checked)
+                $catCtrl = $root.FindFirst(
+                    [System.Windows.Automation.TreeScope]::Descendants,
+                    (New-Object System.Windows.Automation.AndCondition(
+                        (New-Object System.Windows.Automation.OrCondition(
+                            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+                            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox))
+                        )),
+                        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Category))
+                    ))
+                )
+            }
+            if (-not $catCtrl) { throw "Category '$Category' button not found on toolbar." }
+            # Only click if it isn't already the active checked Category window (clicking a CheckBox toggles it closed!)
+            $alreadyOpen = Get-ParameterGroupWindow $root $Category
+            if (-not ($alreadyOpen -and $alreadyOpen.Current.Name -eq $Category)) {
                 Click-RectCenter $catCtrl.Current.BoundingRectangle
                 Start-Sleep -Milliseconds 350
             }
         }
 
-        $groupWin = $root.FindFirst(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ParameterGroupForm'))
-        )
+        $groupWin = Get-ParameterGroupWindow $root $Category
         if (-not $groupWin) { throw "ParameterGroupForm not visible." }
 
         if (-not [string]::IsNullOrWhiteSpace($Tab)) {
@@ -385,6 +437,16 @@ switch ($Action) {
                     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Parameter))
                 ))
             )
+            if ($labels.Count -eq 0) {
+                # VCM Editor Beta 5.3.x strips AutomationId='label1'; match Text by Name directly
+                $labels = $groupWin.FindAll(
+                    [System.Windows.Automation.TreeScope]::Descendants,
+                    (New-Object System.Windows.Automation.AndCondition(
+                        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)),
+                        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $Parameter))
+                    ))
+                )
+            }
             if ($labels.Count -eq 0) { throw "Parameter '$Parameter' not found on current tab." }
 
             $chosen = $labels[0]
@@ -421,11 +483,14 @@ switch ($Action) {
             # Discovery mode: list visible parameter labels and tabs
             $all = $groupWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
             $params = @()
+            $textFallback = @()
             $tabs = @()
             foreach ($e in $all) {
                 if ($e.Current.AutomationId -eq 'label1' -and $e.Current.Name) { $params += $e.Current.Name }
                 elseif ($e.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem -and $e.Current.Name) { $tabs += $e.Current.Name }
+                elseif ($e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and $e.Current.Name) { $textFallback += $e.Current.Name }
             }
+            if ($params.Count -eq 0) { $params = $textFallback }
             Write-Output (@{
                 category   = $groupWin.Current.Name
                 tabs       = $tabs
@@ -576,10 +641,7 @@ switch ($Action) {
             throw "set-scalar requires -Parameter and -Value."
         }
         Focus-VcmWindow $proc
-        $groupWin = $root.FindFirst(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'ParameterGroupForm'))
-        )
+        $groupWin = Get-ParameterGroupWindow $root $Category
         if (-not $groupWin) { throw "ParameterGroupForm not visible." }
 
         $lbl = $groupWin.FindFirst(
@@ -637,17 +699,27 @@ switch ($Action) {
         if (-not $fileMenu) { throw "File menu not found." }
         Click-RectCenter $fileMenu.Current.BoundingRectangle
         Start-Sleep -Milliseconds 250
-        $saveAsItem = $root.FindFirst(
+        $desk = [System.Windows.Automation.AutomationElement]::RootElement
+        $saveAsItem = $desk.FindFirst(
             [System.Windows.Automation.TreeScope]::Descendants,
-            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As'))
+            (New-Object System.Windows.Automation.AndCondition(
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As'))
+            ))
         )
         if (-not $saveAsItem) {
-            $saveAsItem = $root.FindFirst(
+            $saveAsItem = $desk.FindFirst(
                 [System.Windows.Automation.TreeScope]::Descendants,
-                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As...'))
+                (New-Object System.Windows.Automation.AndCondition(
+                    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
+                    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As...'))
+                ))
             )
         }
-        if (-not $saveAsItem) { throw "Save As menu item not found." }
+        if (-not $saveAsItem) {
+            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            throw "Save As menu item not found."
+        }
         # Click by rect (non-blocking unlike UIA InvokePattern.Invoke on ShowDialog!)
         Click-RectCenter $saveAsItem.Current.BoundingRectangle
 

@@ -30,7 +30,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet(
-        'status', 'merge-layout', 'load-channels', 'load-layout',
+        'status', 'merge-layout', 'load-channels', 'load-layout', 'open-log',
         'connect', 'repoll', 'start-scan', 'stop-scan', 'save-log',
         'connect-and-log', 'stop-save-analyze', 'verify-channels'
     )]
@@ -38,6 +38,7 @@ param(
 
     [string]$ChannelsPath = '',
     [string]$LayoutPath = '',
+    [string]$LogPath = '',
     [string]$BaseLayoutPath = '',
     [string]$GraphsPath = '',
     [string]$OutPath = '',
@@ -66,6 +67,7 @@ using System.Runtime.InteropServices;
 
 public class VcmScanWin32 {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -416,12 +418,17 @@ switch ($Action) {
             [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
             [System.Windows.Automation.ControlType]::Button
         )
-        # Channels pane Open Config split button (leftmost wide button in Channels toolbar)
+        # Channels pane Open Config split button (normalized to 96-DPI logical pixels for 100%-250%+ scaling)
+        $dpi = [VcmScanWin32]::GetDpiForWindow($hwnd)
+        $scale = if ($dpi -gt 0) { $dpi / 96.0 } else { 1.0 }
         $wr = $root.Current.BoundingRectangle
         $openBtn = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond) |
             Where-Object {
                 $br = $_.Current.BoundingRectangle
-                $br.Width -ge 34 -and ($br.Left - $wr.Left) -lt 50 -and ($br.Top - $wr.Top) -gt 85 -and ($br.Top - $wr.Top) -lt 155
+                $lw = $br.Width / $scale
+                $lx = ($br.Left - $wr.Left) / $scale
+                $ly = ($br.Top - $wr.Top) / $scale
+                $lw -ge 30 -and $lx -ge 0 -and $lx -lt 55 -and $ly -gt 80 -and $ly -lt 160
             } | Select-Object -First 1
         if (-not $openBtn) { throw "Could not locate Channels Open Config button." }
         $br = $openBtn.Current.BoundingRectangle
@@ -452,6 +459,22 @@ switch ($Action) {
         Drive-FileDialog -TargetPath $LayoutPath -Mode 'open'
         Capture-ScreenIfRequested $ScreenshotPath
         @{ ok = $true; action = 'load-layout'; layoutPath = $LayoutPath } | ConvertTo-Json -Depth 4
+    }
+
+    'open-log' {
+        if (-not (Test-Path -LiteralPath $LogPath)) { throw "LogPath not found: $LogPath" }
+        $res = Click-TopMenuAndItem $proc "Log File" "^Open Log File$"
+        if (-not $res.enabled) { throw "Log File -> Open Log File is unavailable." }
+        Drive-FileDialog -TargetPath $LogPath -Mode 'open'
+        $leaf = Split-Path -Leaf $LogPath
+        $loaded = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $tNow = [VcmScanWin32]::GetWinTitle($hwnd)
+            if ($tNow -like "*$leaf*") { $loaded = $true; break }
+        }
+        Capture-ScreenIfRequested $ScreenshotPath
+        @{ ok = $loaded; action = 'open-log'; logPath = $LogPath; title = [VcmScanWin32]::GetWinTitle($hwnd) } | ConvertTo-Json -Depth 4
     }
 
     'connect' {
