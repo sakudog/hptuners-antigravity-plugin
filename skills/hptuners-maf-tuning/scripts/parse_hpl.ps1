@@ -10,6 +10,7 @@
     [string]$WidebandMode = "auto",
     [int]$CmdEqCh = -1,
     [int]$EthanolCh = -1,
+    [double]$PostCatOffset = 0.0,
     [string]$ExportCsv = ""
 )
 
@@ -36,6 +37,7 @@ public class HplUniversalParser {
         public ushort UnitId;
         public double Scale;
         public double Offset;
+        public string Name;
         public string Unit;
         public bool IsString { get { return UnitId == 0x0B00; } }
     }
@@ -151,7 +153,7 @@ public class HplUniversalParser {
         return -1;
     }
 
-    public static void Analyze(string path, int mafStep, double minEct, double maxDTps, int wbOverride, string wbMode, int cmdEqOverride, int ethOverride, string exportCsv) {
+    public static void Analyze(string path, int mafStep, double minEct, double maxDTps, int wbOverride, string wbMode, int cmdEqOverride, int ethOverride, double postCatOffset, string exportCsv) {
         byte[] bytes = File.ReadAllBytes(path);
         string magic = Encoding.ASCII.GetString(bytes, 0, Math.Min(4, bytes.Length));
         bool isAutoSave = (magic == "SS\0\0");
@@ -170,15 +172,17 @@ public class HplUniversalParser {
             ushort unitId = BitConverter.ToUInt16(bytes, pos + 4);
             double scale = BitConverter.ToDouble(bytes, pos + 6);
             double offset = BitConverter.ToDouble(bytes, pos + 14);
-            byte strLen = bytes[pos + 23];
-            string unit = Encoding.UTF8.GetString(bytes, pos + 24, strLen);
+            byte nameLen = bytes[pos + 22];
+            string chName = nameLen > 0 ? Encoding.UTF8.GetString(bytes, pos + 23, nameLen) : "";
+            byte strLen = bytes[pos + 23 + nameLen];
+            string unit = Encoding.UTF8.GetString(bytes, pos + 24 + nameLen, strLen);
             var ch = new Channel {
                 Order = i, ChIdx = chIdx, ParamId = paramId, UnitId = unitId,
-                Scale = scale, Offset = offset, Unit = unit
+                Scale = scale, Offset = offset, Name = chName, Unit = unit
             };
             channels[chIdx] = ch;
             chanList.Add(ch);
-            pos += 24 + strLen;
+            pos += 24 + nameLen + strLen;
         }
 
         // Parse MET block (optional on unsaved/truncated SS autosave logs)
@@ -321,7 +325,7 @@ public class HplUniversalParser {
         Console.WriteLine("ChIdx | ParamId | Hex    | Unit       | Count | Min        | Mean       | Median     | Max        | Known Name");
         Console.WriteLine("------+---------+--------+------------+-------+------------+------------+------------+------------+-------------------------");
         foreach (var ch in chanList.OrderBy(c => c.ChIdx)) {
-            string kname = KnownPidName(ch.ParamId, ch.Unit);
+            string kname = !string.IsNullOrEmpty(ch.Name) ? ch.Name : KnownPidName(ch.ParamId, ch.Unit);
             if (ch.IsString) {
                 var s = strSamples[ch.ChIdx];
                 var dist = string.Join(", ", s.GroupBy(x => x.Item2).Select(g => g.Key + "(" + g.Count() + ")"));
@@ -498,7 +502,8 @@ public class HplUniversalParser {
 
         // 3. Wideband Lambda % Error Histogram (All Steady + PE/WOT)
         if (mafHzCh >= 0 && wbCh >= 0) {
-            Console.WriteLine(string.Format("\n=== WIDEBAND LAMBDA ERROR HISTOGRAM ({0} Hz bins | WB ch{1} mode={2}) ===", mafStep, wbCh, detectedWbMode));
+            string offsetNote = postCatOffset > 0.0 ? string.Format(" | PostCatOffset=-{0:F3}L on PE/WOT", postCatOffset) : "";
+            Console.WriteLine(string.Format("\n=== WIDEBAND LAMBDA ERROR HISTOGRAM ({0} Hz bins | WB ch{1} mode={2}{3}) ===", mafStep, wbCh, detectedWbMode, offsetNote));
             var wbAll = new List<Tuple<double[], double, double, double>>(); // row, errPct, measLam, cmdLam
             var wbPe  = new List<Tuple<double[], double, double, double>>();
             for (int i = 1; i < rows.Count; i++) {
@@ -507,13 +512,15 @@ public class HplUniversalParser {
                 if (cur[rpmCh] < 400) continue;
                 if (ectCh >= 0 && cur[ectCh] < minEct) continue;
                 if (ipw1Ch >= 0 && cur[ipw1Ch] < 0.8) continue;
-                double mLam = getWbLambda(cur);
+                double rawLam = getWbLambda(cur);
                 double cLam = getCmdLambda(cur);
-                if (double.IsNaN(mLam) || mLam < 0.55 || mLam > 1.35 || cLam < 0.55 || cLam > 1.25) continue;
-                double errPct = ((mLam / cLam) - 1.0) * 100.0;
+                if (double.IsNaN(rawLam) || rawLam < 0.55 || rawLam > 1.35 || cLam < 0.55 || cLam > 1.25) continue;
+                bool isPe = cLam < 0.96 || (tpsCh >= 0 && cur[tpsCh] > 70.0);
+                double adjLam = (isPe && postCatOffset > 0.0) ? (rawLam - postCatOffset) : rawLam;
+                double errPct = ((adjLam / cLam) - 1.0) * 100.0;
                 bool steady = (tpsCh < 0) || Math.Abs(cur[tpsCh] - prev[tpsCh]) <= maxDTps;
-                if (steady) wbAll.Add(Tuple.Create(cur, errPct, mLam, cLam));
-                if (cLam < 0.96 || (tpsCh >= 0 && cur[tpsCh] > 70.0)) wbPe.Add(Tuple.Create(cur, errPct, mLam, cLam));
+                if (steady) wbAll.Add(Tuple.Create(cur, errPct, adjLam, cLam));
+                if (isPe) wbPe.Add(Tuple.Create(cur, errPct, adjLam, cLam));
             }
             Console.WriteLine("Steady WB samples: " + wbAll.Count + " | PE/WOT WB samples: " + wbPe.Count);
             if (wbAll.Count > 0) {
@@ -568,9 +575,10 @@ public class HplUniversalParser {
             var d = r.Item2;
             double mLam = getWbLambda(d), cLam = getCmdLambda(d);
             double idc = ipw1Ch >= 0 ? (d[ipw1Ch] * d[rpmCh]) / 1200.0 : 0;
-            Console.WriteLine(string.Format("  t={0:F1}s | RPM={1:F0} TPS={2:F1}% MAP={3:F0} | MAF={4:F0}Hz/{5:F1}g/s | CmdLam={6:F3} WBLam={7:F3} | Spk={8:F1} KR={9:F1} | IDC={10:F1}%",
+            string preCatNote = (postCatOffset > 0.0 && !double.IsNaN(mLam)) ? string.Format(" (EstPreCat={0:F3})", mLam - postCatOffset) : "";
+            Console.WriteLine(string.Format("  t={0:F1}s | RPM={1:F0} TPS={2:F1}% MAP={3:F0} | MAF={4:F0}Hz/{5:F1}g/s | CmdLam={6:F3} WBLam={7:F3}{8} | Spk={9:F1} KR={10:F1} | IDC={11:F1}%",
                 r.Item1/1000.0, d[rpmCh], tpsCh>=0?d[tpsCh]:0, mapCh>=0?d[mapCh]:0,
-                mafHzCh>=0?d[mafHzCh]:0, mafGsCh>=0?d[mafGsCh]:0, cLam, double.IsNaN(mLam)?0:mLam,
+                mafHzCh>=0?d[mafHzCh]:0, mafGsCh>=0?d[mafGsCh]:0, cLam, double.IsNaN(mLam)?0:mLam, preCatNote,
                 spkCh>=0?d[spkCh]:0, krCh>=0?d[krCh]:0, idc));
         }
     }
@@ -580,4 +588,4 @@ public class HplUniversalParser {
 if (-not ("HplUniversalParser" -as [type])) {
     Add-Type -TypeDefinition $csCode
 }
-[HplUniversalParser]::Analyze($Path, $MafStep, $MinEct, $MaxDTps, $WidebandCh, $WidebandMode, $CmdEqCh, $EthanolCh, $ExportCsv)
+[HplUniversalParser]::Analyze($Path, $MafStep, $MinEct, $MaxDTps, $WidebandCh, $WidebandMode, $CmdEqCh, $EthanolCh, $PostCatOffset, $ExportCsv)

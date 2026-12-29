@@ -33,7 +33,9 @@ git -C "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning" pull
    ├── assets\logo.png
    └── skills\hptuners-maf-tuning\
        ├── SKILL.md
-       └── scripts\parse_hpl.ps1
+       └── scripts\
+           ├── parse_hpl.ps1
+           └── vcm_editor.ps1
    ```
 
 ### Enable Plugins in Antigravity
@@ -95,6 +97,82 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 | `-EthanolCh` | `-1` (auto) | Override auto-detected Flex Fuel / Alcohol % channel |
 | `-ExportCsv` | `""` | Write full time-aligned decoded channels to CSV for custom analysis/graphing |
 
+### Tool 3: Live HP Tuners VCM Editor Automation (`vcm_editor.ps1`)
+When editing local `.hpt` tunes on Windows, the plugin can drive **HP Tuners VCM Editor** directly via native, DPI-aware Windows UI Automation — eliminating shifted-column paste errors, missed tabs, or unit typos while verifying **every single cell** via live `FlexGrid` readback before saving to a new versioned `.hpt`:
+
+```powershell
+$vcm = "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\vcm_editor.ps1"
+
+# 1. Check currently open VCM Editor window & loaded .hpt
+powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action status
+
+# 2. Navigate Category -> Tab -> SubTab and open a table
+powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action nav `
+  -Category Engine -Tab Idle -SubTab RPM -Parameter Base
+
+# 3. Read all axes & cell values directly from FlexGrid (exports JSON/TSV)
+powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action read-table `
+  -TableMatch 12080 -OutTsv "C:\path\to\idle_before.tsv"
+
+# 4. Update all cells (scalar set/add/mult) OR paste a full 1D/2D matrix TSV with readback check
+powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action set-table `
+  -TableMatch 12080 -TsvPath "C:\path\to\idle_after.tsv"
+
+# 5. Safety-gated File -> Save As to a brand-new .hpt (never overwrites original!)
+powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action save-as `
+  -OutPath "C:\path\to\TUNES\MyCar_V13.hpt"
+```
+
+**`vcm_editor.ps1` Actions:**
+| Action | Purpose |
+| :--- | :--- |
+| `status` | Returns running VCM Editor PID, loaded `.hpt` window title, active category, and open tables |
+| `nav` | Navigates `-Category`, `-Tab`, `-SubTab`, and optionally opens `-Parameter` (with `-Group` disambiguation) or lists all visible parameters when `-Parameter` is omitted |
+| `read-table` | Reads axes, units, and every data cell directly from an open `FlexGrid` table to JSON and/or `-OutTsv` |
+| `set-table` | Applies either a scalar `-Value` (`-Mode set\|add\|mult`) or full 1D/2D `-TsvPath` paste with strict dimension validation and mandatory cell-by-cell readback check |
+| `set-scalar` | Updates a single scalar `Edit` field paired with `-Parameter` and verifies readback |
+| `save-as` | Opens `File → Save As` non-blockingly, pastes `-OutPath`, verifies `Edit(1001)` exact text before committing, and refuses to overwrite existing `.hpt` files unless `-AllowOverwrite` is passed |
+| `close-tables` | Closes open `TableEditorForm` MDI child windows cleanly |
+
+> **Hands-off & Human-in-the-Loop Rule:** Keep hands off the mouse/keyboard for the ~5–20 seconds while `vcm_editor.ps1` drives the desktop window. Pass `-Beta` when running **VCM Suite (Beta) 5.3.x** side-by-side with Stable `5.2`. `vcm_editor.ps1` intentionally has **no Flash / Write Calibration action** — always verify VCM Editor's **Compare** view and flash the vehicle yourself.
+
+### Tool 4: Live HP Tuners VCM Scanner Automation (`vcm_scanner.ps1`)
+Automates read-only **VCM Scanner** workflows (Stable `5.2` & Beta `5.3.x`) with fast XML-first layout merging and one-shot chained logging macros:
+
+```powershell
+$scan = "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\vcm_scanner.ps1"
+
+# Merge a Gauges/Chart Layout + Graphs XML directly on disk (<50ms, zero GUI clicking)
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action merge-layout `
+  -BaseLayoutPath "C:\path\to\Dashboard.Layout.xml" -GraphsPath "C:\path\to\Graphs.Graphs.xml" -OutPath "C:\path\to\Master.Layout.xml"
+
+# Load Channels & Master Layout (~1s each with exact filename readback)
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action load-channels -ChannelsPath "C:\path\to\Car.Channels.xml"
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action load-layout   -LayoutPath   "C:\path\to\Master.Layout.xml"
+
+# One-shot connect -> repoll supported parameters -> start scanning
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action connect-and-log
+
+# One-shot stop scanning -> Save Log As (never overwrites) -> run parse_hpl.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action stop-save-analyze `
+  -OutPath "C:\path\to\Logs\Drive_SpotCheck.hpl" -MafStep 150 -PostCatOffset 0.030
+```
+
+### Tool 5: Telemetry-Derived Dyno Estimator & Visual Charts (`dyno_estimate.ps1`)
+Estimates **Uncorrected Crank** and **SAE J1349 Corrected Crank** HP & Torque curves (obeying `TQ = HP × 5252 / RPM`) straight from any `.hpl` log — with optional headless Edge/Chrome PNG rendering (`desktop` 4K, `mobile` 9:16 iPhone/Pixel, or `fb-cover` 1640×922):
+
+```powershell
+$dyno = "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\dyno_estimate.ps1"
+
+# Print RPM-binned Crank & SAE HP/Torque table from any .hpl log
+powershell -NoProfile -ExecutionPolicy Bypass -File $dyno -Path "C:\path\to\Drive.hpl" -DrivetrainLoss 0.14
+
+# Render a visual dyno sheet PNG (desktop | mobile | fb-cover)
+powershell -NoProfile -ExecutionPolicy Bypass -File $dyno -Path "C:\path\to\Drive.hpl" `
+  -RenderFormat mobile -OutPng "C:\path\to\dyno_mobile.png" -CarImagePath "C:\path\to\car.jpg" `
+  -VehicleTitle "My Build · 7.0L LS7" -Badge "LS7" -StockHp 505 -Mods @("1-7/8 Headers + Hi-Flow Cats","Ported Intake/TB","E85 Flex Fuel")
+```
+
 ---
 
 ## 3. Recommended VCM Scanner Channel List (E38 / LS3 / LS7 / LSA)
@@ -116,7 +194,7 @@ Keep your channel count lean (~20 Hz effective polling) and include:
 ---
 
 ## 5. Golden Safety Rules
-- **Always review changes in VCM Editor Compare view** before flashing (you can ask the agent to load any revised table straight to your Windows clipboard for one-click `Ctrl+V` pasting into VCM Editor!).
+- **Always review changes in VCM Editor Compare view** before flashing — whether you pasted from clipboard or used live **`vcm_editor.ps1`** automation. Never overwrite your previous `.hpt` (always Save As a new versioned filename), and never auto-flash an ECM.
 - **Check E38 `Stoich AFR` & `Spark Advance Flex Fuel` BEFORE E50–E85 pulls:** Factory linear `Stoich AFR` (`14.68 → 8.98`) commonly runs `+2.5–3.5%` lean on E50–E85 due to ethanol density vs. volume-% math and pump blend variance, and factory `+2°` light-load Flex Spark causes part-throttle KR past MBT.
 - **Never tune E85 timing "until it knocks" on the street:** High-octane ethanol stops knocking well past MBT — stop conservatively near known platform MBT without a dyno.
 - **Never do WOT pulls on `< 1/4` tank** — fuel slosh under hard acceleration can cause sudden fuel-pressure drops and lean spikes.

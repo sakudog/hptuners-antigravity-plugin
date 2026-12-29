@@ -1,13 +1,13 @@
 {
   "name": "hptuners-tuning",
   "displayName": "HP Tuners Log Analyzer & MAF Tuner",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "logo": "assets/logo.png",
-  "description": "Decode binary HP Tuners VCM Scanner (.hpl) datalogs natively on Windows (zero Python required) — including unsaved/crash-recovered VCM Scanner autosave logs. Computes closed-loop (STFT+LTFT) and wideband Lambda MAF correction histograms, Flex Fuel Lambda/EQ math, FPCM fuel pressure & IDC audits, and WOT/part-throttle spark & Knock Learn Factor diagnostics for GM E38/E67 and P01/P59 ECMs.",
+  "description": "Decode binary HP Tuners VCM Scanner (.hpl) datalogs natively on Windows (Stable 5.2 & Beta 5.3.x, zero Python required), drive HP Tuners VCM Editor live via DPI-aware UI Automation with cell-by-cell readback verification, automate read-only VCM Scanner workflows (XML layout merging, connect, repoll, start/stop scan, Save Log As), and generate telemetry-derived Crank/SAE dyno estimates and visual charts. Built for GM E38/E67 and P01/P59 ECMs.",
   "suggestedPrompts": [
     "Interpret this HP Tuners .hpl datalog and show me the MAF calibration errors",
-    "Analyze my WOT pulls for wideband fueling, FPCM fuel pressure, knock retard, and High Octane spark",
-    "Generate paste-special VCM Editor MAF correction multipliers from my latest log",
-    "Compare my latest .hpl log against the previous revision to check trim convergence"
+    "Load my channels & master layout in VCM Scanner, connect to the vehicle, repoll, and start scanning",
+    "Stop the scan, save the .hpl log, and run a full WOT fueling, FPCM, knock, and dyno estimate audit",
+    "Open my latest .hpt tune in VCM Editor, apply the verified MAF/Spark updates, Save As a new revision, and update my Change Source sheet"
   ]
 }

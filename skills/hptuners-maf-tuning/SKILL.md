@@ -1,12 +1,15 @@
 ---
 name: hptuners-maf-tuning
 description: >-
-  Decode binary HP Tuners VCM Scanner (.hpl) datalogs natively and perform full
-  MAF calibration analysis (closed-loop STFT+LTFT and wideband Lambda % error),
-  Flex Fuel verification, PE/WOT fueling checks, spark/knock diagnostics, idle
-  airflow evaluation, and paste-special VCM Editor MAF correction generation.
-  Use whenever the user uploads or references an HP Tuners .hpl log file or asks
-  for help tuning a MAF table, fuel trims, or engine datalog from VCM Scanner.
+  Decode binary HP Tuners VCM Scanner (.hpl) datalogs natively (Stable 5.2 & Beta
+  5.3.x), perform full MAF calibration analysis (closed-loop STFT+LTFT and wideband
+  Lambda % error with optional post-cat offset), Flex Fuel verification, PE/WOT
+  fueling checks, spark/knock diagnostics, telemetry-derived Crank/SAE dyno
+  estimation & visual charts, live read-only VCM Scanner automation (config load,
+  XML layout merging, connect, repoll, scan, save log), and verified live edits
+  directly inside HP Tuners VCM Editor on Windows. Use whenever the user uploads or
+  references an HP Tuners .hpl log or .hpt tune file, asks to automate VCM Scanner
+  or VCM Editor, or asks for MAF, spark, fuel trim, FSCM, or dyno analysis.
 ---
 
 # HP Tuners `.hpl` Log Analyzer & MAF Tuning Skill
@@ -14,10 +17,13 @@ description: >-
 This skill decodes native HP Tuners VCM Scanner `.hpl` binary logs directly using the bundled PowerShell/C# parser (`scripts/parse_hpl.ps1`)—no manual CSV export from VCM Scanner and no Python install required. It supports both standard saved `.hpl` files (`HPT ` header) and unsaved/cable-disconnected VCM Scanner AutoSave `.hpl` files (`SS` header).
 
 ## Workspace Directory Convention
-Keep each vehicle build organized into three clean subfolders under its project directory:
+Keep each vehicle build organized into a clean folder structure (local and/or Google Drive):
 - **`\LOGS`** — Incoming and archived VCM Scanner `.hpl` datalogs
-- **`\TUNES`** — `.hpt` tune backups and revision notes
-- **`\ARTIFACTS`** — Generated paste-ready MAF/Spark CSVs, analysis reports (`.md`), and exported log CSVs
+- **`\TUNES`** — `.hpt` tune backups (original baseline + versioned revisions)
+- **`\ARTIFACTS`** — Generated paste-ready MAF/Spark CSVs, analysis reports (`.md`), build profiles, and exported log CSVs
+- **`\HP TUNER CONFIGS`** — Vehicle-specific VCM Scanner configs (`.Channels.xml`, `.Layout.xml`, `.Gauges.xml`, `.Graphs.xml`)
+- **`HP TUNERS CHANGE SOURCE`** (Google Sheet at project root) — 1:1 axis-matched copy/paste master sheet for managing binary `.hpt` table edits and revision/DTC history
+- **`README.md`** (at project root) — Setup guide, tune lineage, and copy/paste workflow for the vehicle
 
 ## Workflow
 
@@ -32,7 +38,7 @@ Whenever tuning a Flex Fuel GM **E38 / E67** vehicle (especially *before* switch
    - **Never tune E85 WOT timing "until it knocks" on the street:** High-octane ethanol stops knocking well past MBT; stop ~`1°–1.5°` below known platform MBT without a chassis dyno.
 3. **`COT`, `PE`, `FPCM` & Ported-TB `P0121` Check:**
    - Confirm **`COT`** status (disable or account for it before WOT MAF tuning) and **`PE Delay = 0.0 s`**.
-   - Monitor **FPCM `Desired` vs. `Actual` fuel rail pressure** when stepping up to E50–E85 (~30% higher fuel flow can reveal high-RPM pressure sag before IDC maxes out).
+   - Monitor **FPCM/FSCM `Desired` vs. `Actual` fuel rail pressure** when stepping up to E50–E85 (~30–40% higher fuel mass flow): on GM FSCM vehicles (e.g., 5th Gen Camaro ZL1/Z28), verify **`[FSCM] 6994 - Max Desired Pressure`** does not taper below `400 kPa` at high fuel flow (`>214 lb/h`), **`[FSCM] 6991 - Flow Rate vs. Press`** matches the installed injectors (up to the `63.5 lb/h` FSCM cap), **`[FSCM] 6998 - Openloop DC Multiplier`** is not inflated above stock (which causes `500+ kPa` decel spikes), and **`[ECM] 18102 - Fuel System Minimum Voltage`** only ramps to `15.0V` at high fuel flow (`≥ 32 g/s`) rather than pinning the alternator at idle/cruise. Always flash **BOTH ECM + FSCM** and rescale upper MAF cells if fixing a WOT rail-pressure droop.
    - On **ported throttle body** E38 builds throwing nuisance **`P0121`** (TPS-vs-MAP rationality), adjust `P0121 Min/Max MAP` (`0` / `100 kPa`) if exposed, or on newer E38 OSs (e.g., `12656198`) set **`Engine Diagnostics → DTCs → P0121`** to **`3 - No Error Reported`** (uncheck SES) while keeping `P0101`, `P0106`, `P0068`, `P2101`, and TPS voltage faults (`P0122/P0123/P0222/P0223`) enabled.
 
 ### Step 1: Decode and Inspect the `.hpl` Log
@@ -49,7 +55,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 - `-WidebandCh <chIdx>` — Override auto-detected wideband channel index if the AEM / CAN / PRO Link wideband uses a custom or non-standard PID.
 - `-WidebandMode <auto|lambda|eq|afr1465|afr1470>` — Specify how the wideband channel is scaled (default `auto`).
 - `-CmdEqCh <chIdx>` — Override auto-detected Commanded EQ Ratio / Lambda channel index.
+- `-PostCatOffset <lambda>` — Optional post-high-flow-cat wideband lean bias (e.g., `0.025`–`0.035`) subtracted during PE/WOT to display estimated pre-cat combustion Lambda without altering stoich closed-loop readings.
 - `-ExportCsv "<path.csv>"` — Export time-aligned decoded log data to CSV for custom charting or revision comparisons.
+- **VCM Scanner Beta `5.3.x` Support:** Natively reads embedded UTF-8 channel names in `5.3.x` `SC` descriptor blocks while staying 100% backward-compatible with `5.2` and `SS` AutoSave logs.
 
 ### Step 2: Verify Channel Mapping & Vehicle Profile
 1. Inspect the parser's **Metadata** output (VCM Scanner version, VIN, OS/Calibration IDs) and **Channel Inventory** (all `ChIdx`, `ParamId`, `Unit`, sample counts, min/mean/median/max).
@@ -91,5 +99,98 @@ Structure the interpretation clearly for the tuner:
    - Misfire counters, battery/charging voltage, ECT/IAT/oil/trans temps (and trans shift times / TCC slip if auto).
 5. **Paste-Special Multipliers, Direct Clipboard Loading & Revision Tracking:**
    - Offer (or output) clean paste-special correction multipliers (e.g., `0.94` for `-6%` or `+3.2%` multiply-by-%) or full tab-delimited VCM Editor grids aligned to the ECM's exact axes.
-   - On Windows, offer to load each revised table (`MAF`, `Timing High Octane`, `Stoich AFR`, `Spark Advance Flex Fuel`) straight onto the user's clipboard via `Set-Clipboard` so they can click the top-left cell in VCM Editor and press `Ctrl+V`, then verify in **Compare → View Comparison Log**.
+   - When the user prefers manual pasting (or for remote handoff to another tuner's laptop), load revised tables straight onto the Windows clipboard via `Set-Clipboard` and update their **`HP TUNERS CHANGE SOURCE`** Google Sheet.
    - If inside a vehicle project workspace with prior reports, compare current revision trims against the previous revision to confirm convergence toward **±2%**.
+
+### Step 5: Live HP Tuners VCM Editor Automation (`scripts/vcm_editor.ps1` — Preferred for Local `.hpt` Edits)
+When tuning a local `.hpt` file on Windows, prefer driving **HP Tuners VCM Editor** directly with the bundled DPI-aware UI Automation script (`scripts/vcm_editor.ps1`) to eliminate human copy/paste errors, shifted columns, or missed tabs while keeping the **`HP TUNERS CHANGE SOURCE`** Google Sheet and Drive backups synchronized:
+
+1. **Launch VCM Editor as a persistent background daemon (`IsDaemon: true`):**
+   Because normal command shells terminate child GUI processes on exit, always start VCM Editor with `Start-Process ... -Wait` in a daemon `run_command` call:
+   ```powershell
+   # Stable 5.2 (or pass -Beta to vcm_editor.ps1 when VCM Suite Beta 5.3.x is also open)
+   Start-Process -FilePath 'C:\Program Files\HP Tuners\VCM Suite\VCM Editor.exe' -ArgumentList '"C:\path\to\Current_Tune.hpt"' -Wait
+   # Or Beta 5.3.x (includes fixed E38 EOIT scaling):
+   Start-Process -FilePath 'C:\Program Files\HP Tuners\VCM Suite (Beta)\VCM Editor.exe' -ArgumentList '"C:\path\to\Current_Tune.hpt"' -Wait
+   ```
+   Wait until `-Action status` confirms the target `.hpt` filename is loaded in `windowTitle`.
+
+2. **Navigate, Read BEFORE, Apply Edit, Verify AFTER (`vcm_editor.ps1`):**
+   ```powershell
+   $vcm = "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\vcm_editor.ps1"
+
+   # Inspect status / open tables
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action status
+
+   # Navigate to a table (omit -Parameter to discover all tabs/labels in the current tab)
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action nav -Category Engine -Tab Airflow -SubTab General -Parameter "Airflow vs. Frequency"
+
+   # Read live BEFORE values directly from FlexGrid (also great for auto-populating Change Source sheets!)
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action read-table -TableMatch "Airflow vs. Frequency" -OutTsv "<scratch>\maf_before.tsv"
+
+   # Apply a full 1D/2D matrix TSV (checks exact row x col dimensions and verifies every cell after paste!)
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action set-table -TableMatch "Airflow vs. Frequency" -TsvPath "<scratch>\maf_after.tsv"
+
+   # Or apply a uniform scalar value (set / add / mult) with full readback verification
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action set-table -TableMatch "12080" -Mode set -Value 1000
+
+   # Close open table windows between multi-table edits
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action close-tables
+   ```
+
+3. **Safety-Gated `Save As` (NEVER Overwrite Original `.hpt`):**
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action save-as -OutPath "C:\path\to\TUNES\Car_AG_V13.hpt"
+   ```
+   - `save-as` refuses to overwrite existing `.hpt` files unless `-AllowOverwrite` is explicitly passed, uses non-blocking menu clicks + `Alt+N` / `Ctrl+V` / `Alt+S` (100% DPI-independent), and enforces a hard `Edit(1001)` text readback gate before committing Save.
+
+4. **Mandatory Live-Edit Safety Guardrails:**
+   - **Never auto-flash an ECM:** `vcm_editor.ps1` intentionally has no Flash/Write action. Always leave flashing to the user after they review VCM Editor's **Compare → View Comparison Log** against the previous `.hpt`.
+   - **Always verify units & cell readback:** Confirm `units` from `read-table` (`lb/hr`, `rpm`, `EQ Ratio`, `°`, `kPa`, `V`) and confirm `verified: true, mismatchCount: 0` from `set-table` before saving.
+   - **Keep `HP TUNERS CHANGE SOURCE` & backups synced:** Whenever applying live `.hpt` changes, also record the BEFORE/AFTER tables and revision summary in the vehicle's **`HP TUNERS CHANGE SOURCE`** Google Sheet (if one exists) and back up the new `.hpt` to Drive if requested.
+   - **Special modal calculators:** Avoid unattended automation of multi-step modal calculators (e.g., Virtual VE Coefficient Generation, OS Patches / Segment Swaps) — walk through those interactively or verify visually.
+   - **Hands-off notice:** Remind the user not to click in other windows during the brief (~5–20s) desktop automation pass.
+
+### Step 6: Live HP Tuners VCM Scanner Automation (`scripts/vcm_scanner.ps1`)
+Automate read-only **VCM Scanner** workflows (Stable `5.2` or Beta `5.3.x`) using `scripts/vcm_scanner.ps1` with DPI-aware pure-Win32 fast-path execution and `Edit(1001)`/`Edit(1148)` filename readback gates:
+
+```powershell
+$scan = "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\vcm_scanner.ps1"
+
+# Check live status (PID, Stable/Beta edition, VIN, Connected/Offline)
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action status
+
+# FAST XML-FIRST LAYOUT MERGE (zero mouse clicks! Combines Gauges/Chart Layout + Graphs XML into one master file)
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action merge-layout `
+  -BaseLayoutPath "C:\path\to\Dashboard.Layout.xml" `
+  -GraphsPath "C:\path\to\Graphs.Graphs.xml" `
+  -OutPath "C:\path\to\Master.Layout.xml"
+
+# Load Channels & Master Layout into live VCM Scanner (~1s each)
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action load-channels -ChannelsPath "C:\path\to\Car.Channels.xml"
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action load-layout -LayoutPath "C:\path\to\Master.Layout.xml"
+
+# One-shot chained macro: Connect -> Repoll Supported Parameters -> Start Scanning
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action connect-and-log
+
+# One-shot post-drive macro: Stop Scanning -> Save Log As (never overwrites) -> Run parse_hpl.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action stop-save-analyze `
+  -OutPath "C:\path\to\Logs\Drive_SpotCheck.hpl" -MafStep 150 -PostCatOffset 0.030
+```
+- **Hard Safety Boundary:** `vcm_scanner.ps1` is strictly read-only — it intentionally provides NO `Controls & Special Functions`, NO DTC clearing, and NO ECU flashing.
+
+### Step 7: Telemetry-Derived Dyno Estimation & Visual Charts (`scripts/dyno_estimate.ps1`)
+Compute physics-based **Uncorrected Crank** and **SAE J1349 Corrected Crank** HP & Torque curves (obeying `TQ = HP × 5252 / RPM`, cross-checking `MAF g/s` and `Cylinder Airmass × RPM / 15`, and computing SAE J1349 correction from logged WOT `IAT` and Baro/MAP) — with optional headless Edge/Chrome PNG rendering (`desktop` 4K 16:9, `mobile` 9:16 iPhone/Pixel, or `fb-cover` 1640×922 mobile-first Facebook Cover):
+
+```powershell
+$dyno = "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\dyno_estimate.ps1"
+
+# Console HP/TQ table + SAE J1349 calculation directly from any .hpl log
+powershell -NoProfile -ExecutionPolicy Bypass -File $dyno -Path "C:\path\to\Drive.hpl" -DrivetrainLoss 0.14
+
+# Render a visual dyno chart PNG (desktop | mobile | fb-cover)
+powershell -NoProfile -ExecutionPolicy Bypass -File $dyno -Path "C:\path\to\Drive.hpl" `
+  -RenderFormat mobile -OutPng "C:\path\to\dyno_mobile.png" `
+  -CarImagePath "C:\path\to\car.jpg" -VehicleTitle "2014 Camaro Z/28 · 7.0L LS7" `
+  -Badge "Z/28 #00077" -StockHp 505 -Mods @("1-7/8 Headers + Hi-Flow Cats","Ported Intake/TB","FIC 850cc","E70 Flex Fuel")
+```
