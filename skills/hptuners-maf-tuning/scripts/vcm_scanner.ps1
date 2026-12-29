@@ -20,6 +20,8 @@
                         verification (never overwrites existing .hpl unless -AllowOverwrite).
     connect-and-log   - One-shot fast macro: connect -> repoll -> start-scan.
     stop-save-analyze - One-shot fast macro: stop-scan -> save-log -> parse_hpl.ps1.
+    verify-channels   - Live pre-drive audit of the Channels list: flags any Unsupported,
+                        blank, or errored channels before you leave the driveway.
 
   SAFETY: Strictly read-only scanner operations. Intentionally provides NO Controls & Special
   Functions, NO DTC clearing, and NO ECU flashing.
@@ -30,7 +32,7 @@ param(
     [ValidateSet(
         'status', 'merge-layout', 'load-channels', 'load-layout',
         'connect', 'repoll', 'start-scan', 'stop-scan', 'save-log',
-        'connect-and-log', 'stop-save-analyze'
+        'connect-and-log', 'stop-save-analyze', 'verify-channels'
     )]
     [string]$Action,
 
@@ -500,5 +502,60 @@ switch ($Action) {
         if ($PostCatOffset -gt 0) { $pArgs.PostCatOffset = $PostCatOffset }
         if (-not [string]::IsNullOrWhiteSpace($ExportCsv)) { $pArgs.ExportCsv = $ExportCsv }
         & $parser @pArgs
+    }
+
+    'verify-channels' {
+        $r = Focus-Scanner $proc
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        $itemCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::DataItem
+        )
+        $treeCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::TreeItem
+        )
+        $rowCond = New-Object System.Windows.Automation.OrCondition($itemCond, $treeCond)
+        $rows = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowCond)
+
+        $live = @(); $blank = @(); $unsupported = @()
+        foreach ($row in $rows) {
+            $rr = $row.Current.BoundingRectangle
+            # Left Channels pane only
+            if ($rr.Width -le 0 -or ($rr.Left - $r.Left) -gt 460) { continue }
+            $cells = $row.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+            $vals = @()
+            foreach ($c in $cells) {
+                $vp = $null
+                if ($c.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+                    $vals += $vp.Current.Value
+                } elseif ($c.Current.Name) {
+                    $vals += $c.Current.Name
+                }
+            }
+            if ($vals.Count -eq 0 -and $row.Current.Name) { $vals = @($row.Current.Name) }
+            $chName = if ($vals.Count -ge 1) { [string]$vals[0] } else { '' }
+            $chVal  = if ($vals.Count -ge 2) { [string]$vals[1] } else { '' }
+            if ([string]::IsNullOrWhiteSpace($chName)) { continue }
+            if ($chVal -match 'Unsupported|Error|Invalid') {
+                $unsupported += @{ name = $chName; value = $chVal }
+            } elseif ([string]::IsNullOrWhiteSpace($chVal)) {
+                $blank += $chName
+            } else {
+                $live += @{ name = $chName; value = $chVal }
+            }
+        }
+        Capture-ScreenIfRequested $ScreenshotPath
+        @{
+            ok                = ($unsupported.Count -eq 0)
+            action            = 'verify-channels'
+            connected         = ($title -match "Connected:")
+            liveCount         = $live.Count
+            blankCount        = $blank.Count
+            unsupportedCount  = $unsupported.Count
+            unsupported       = $unsupported
+            blankChannels     = $blank
+            sampleLive        = @($live | Select-Object -First 10)
+        } | ConvertTo-Json -Depth 5
     }
 }

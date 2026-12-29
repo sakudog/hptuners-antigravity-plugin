@@ -13,6 +13,8 @@
                   1D/2D matrix (-TsvPath), with mandatory dimension & cell readback checks.
     set-scalar  - Set a single scalar Edit control in the current tab and verify readback.
     save-as     - Safety-gated File -> Save As to a brand-new .hpt file (never Ctrl+S).
+    apply-batch - Execute a JSON manifest of multiple nav/read/set-table/set-scalar edits +
+                  optional safety-gated save-as in ONE fast PowerShell pass with full diff report.
     close-tables- Close open TableEditorForm MDI windows cleanly.
 
   SAFETY: This script intentionally provides NO Flash / Write Calibration capability.
@@ -21,8 +23,11 @@
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'nav', 'read-table', 'set-table', 'set-scalar', 'save-as', 'close-tables')]
+    [ValidateSet('status', 'nav', 'read-table', 'set-table', 'set-scalar', 'save-as', 'apply-batch', 'close-tables')]
     [string]$Action,
+
+    [string]$ManifestPath = '',
+    [string]$DiffOutPath = '',
 
     [string]$Category = '',
     [string]$Tab = '',
@@ -713,5 +718,106 @@ switch ($Action) {
             sizeBytes       = $savedInfo.Length
             lastWriteTime   = $savedInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
         } | ConvertTo-Json -Depth 4)
+    }
+
+    'apply-batch' {
+        if ([string]::IsNullOrWhiteSpace($ManifestPath) -or -not (Test-Path -LiteralPath $ManifestPath)) {
+            throw "apply-batch requires an existing -ManifestPath '<batch.json>'."
+        }
+        $manifest = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+        $ops = @($manifest.edits)
+        if ($ops.Count -eq 0) { throw "Manifest contains no 'edits' entries." }
+
+        $scriptSelf = $MyInvocation.MyCommand.Path
+        $batchResults = New-Object System.Collections.ArrayList
+        $diffLines = New-Object System.Collections.ArrayList
+        [void]$diffLines.Add("# VCM Editor Batch Calibration Diff")
+        [void]$diffLines.Add("- **Source Window:** $($proc.MainWindowTitle)")
+        [void]$diffLines.Add("- **Executed:** $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+        [void]$diffLines.Add("")
+
+        foreach ($op in $ops) {
+            # 1) Navigate to target table/parameter
+            $navArgs = @{ Action = 'nav' }
+            if ($Beta) { $navArgs.Beta = $true }
+            if ($op.category)  { $navArgs.Category  = [string]$op.category }
+            if ($op.tab)       { $navArgs.Tab       = [string]$op.tab }
+            if ($op.subTab)    { $navArgs.SubTab    = [string]$op.subTab }
+            if ($op.group)     { $navArgs.Group     = [string]$op.group }
+            if ($op.parameter) { $navArgs.Parameter = [string]$op.parameter }
+            $null = & $scriptSelf @navArgs
+
+            if ($op.type -eq 'scalar') {
+                $scArgs = @{ Action = 'set-scalar'; Parameter = [string]$op.parameter; Value = [string]$op.value }
+                if ($Beta) { $scArgs.Beta = $true }
+                $scJson = (& $scriptSelf @scArgs) -join "`n"
+                $scObj = $scJson | ConvertFrom-Json
+                if (-not $scObj.verified) { throw "Batch ABORT: Scalar '$($op.parameter)' readback failed!" }
+                [void]$batchResults.Add($scObj)
+                [void]$diffLines.Add("## Scalar: $($op.parameter)")
+                [void]$diffLines.Add("- Before: ``$($scObj.before)`` -> After: ``$($scObj.after)`` (Verified: ``$($scObj.verified)``)")
+                [void]$diffLines.Add("")
+            } else {
+                $tMatch = if ($op.tableMatch) { [string]$op.tableMatch } else { [string]$op.parameter }
+                # Read BEFORE
+                $rdArgs = @{ Action = 'read-table'; TableMatch = $tMatch }
+                if ($Beta) { $rdArgs.Beta = $true }
+                if ($op.outBeforeTsv) { $rdArgs.OutTsv = [string]$op.outBeforeTsv }
+                $beforeObj = ((& $scriptSelf @rdArgs) -join "`n") | ConvertFrom-Json
+
+                # Apply Edit with mandatory readback
+                $stArgs = @{ Action = 'set-table'; TableMatch = $tMatch }
+                if ($Beta) { $stArgs.Beta = $true }
+                if ($op.tsvPath) { $stArgs.TsvPath = [string]$op.tsvPath }
+                else {
+                    $stArgs.Mode = if ($op.mode) { [string]$op.mode } else { 'set' }
+                    $stArgs.Value = [string]$op.value
+                }
+                if ($op.tolerance) { $stArgs.VerifyTolerance = [double]$op.tolerance }
+                $afterObj = ((& $scriptSelf @stArgs) -join "`n") | ConvertFrom-Json
+                if (-not $afterObj.verified) { throw "Batch ABORT: Table '$tMatch' readback failed (mismatches=$($afterObj.mismatchCount))!" }
+
+                [void]$batchResults.Add([ordered]@{
+                    table    = $beforeObj.tableTitle
+                    units    = $beforeObj.units
+                    rows     = $beforeObj.rows
+                    cols     = $beforeObj.cols
+                    verified = $afterObj.verified
+                    mismatches = $afterObj.mismatchCount
+                })
+                [void]$diffLines.Add("## Table: $($beforeObj.tableTitle) ($($beforeObj.units))")
+                [void]$diffLines.Add("- Dimensions: ``$($beforeObj.rows) x $($beforeObj.cols)`` | Verified: ``$($afterObj.verified)`` | Mismatches: ``$($afterObj.mismatchCount)``")
+                [void]$diffLines.Add("")
+
+                # Close table cleanly before next op
+                $clArgs = @{ Action = 'close-tables' }
+                if ($Beta) { $clArgs.Beta = $true }
+                $null = & $scriptSelf @clArgs
+            }
+        }
+
+        $saveResult = $null
+        if ($manifest.saveAsPath) {
+            $svArgs = @{ Action = 'save-as'; OutPath = [string]$manifest.saveAsPath }
+            if ($Beta) { $svArgs.Beta = $true }
+            if ($AllowOverwrite) { $svArgs.AllowOverwrite = $true }
+            $saveResult = ((& $scriptSelf @svArgs) -join "`n") | ConvertFrom-Json
+            [void]$diffLines.Add("## Saved Revision")
+            [void]$diffLines.Add("- Path: ``$($saveResult.path)`` ($($saveResult.sizeBytes) bytes)")
+        }
+
+        $diffPath = if (-not [string]::IsNullOrWhiteSpace($DiffOutPath)) { $DiffOutPath } elseif ($manifest.diffOutPath) { [string]$manifest.diffOutPath } else { '' }
+        if ($diffPath) {
+            [System.IO.File]::WriteAllText($diffPath, ($diffLines -join "`r`n"), $utf8NoBom)
+        }
+
+        Write-Output (@{
+            ok          = $true
+            action      = 'apply-batch'
+            editsApplied = $batchResults.Count
+            results     = @($batchResults)
+            saved       = $saveResult
+            diffReport  = $diffPath
+        } | ConvertTo-Json -Depth 6)
     }
 }

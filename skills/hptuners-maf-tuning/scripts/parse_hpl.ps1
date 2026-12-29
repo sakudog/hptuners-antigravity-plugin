@@ -11,6 +11,9 @@
     [int]$CmdEqCh = -1,
     [int]$EthanolCh = -1,
     [double]$PostCatOffset = 0.0,
+    [int]$WbLagMs = -1,
+    [string]$ComparePrev = "",
+    [string]$JsonSummaryOut = "",
     [string]$ExportCsv = ""
 )
 
@@ -153,7 +156,59 @@ public class HplUniversalParser {
         return -1;
     }
 
-    public static void Analyze(string path, int mafStep, double minEct, double maxDTps, int wbOverride, string wbMode, int cmdEqOverride, int ethOverride, double postCatOffset, string exportCsv) {
+    public class MafBinStat {
+        public int Hz;
+        public int ClHits;
+        public double ClAvgGs;
+        public double ClTotPct;
+        public double ClB1Pct;
+        public double ClB2Pct;
+        public int WbHits;
+        public int PeHits;
+        public double WbErrPct;
+        public double PeErrPct;
+        public double WbLam;
+        public double CmdLam;
+    }
+
+    public class LogSummary {
+        public string FileName;
+        public string ScannerVersion;
+        public string Vin;
+        public int Snapshots;
+        public bool ExactBlocks;
+        public double DurationSec;
+        public double SampleHz;
+        public double EthanolAvg;
+        public double ClMeanPct;
+        public double BankSplitPct;
+        public int ClSamples;
+        public double WotWbLamRaw;
+        public double WotWbLamAdj;
+        public double WotCmdLam;
+        public double WotErrPct;
+        public int WotSamples;
+        public int DetectedWbLagMs;
+        public double WotFrpAvg;
+        public double WotFrpMin;
+        public double WotDesFrpAvg;
+        public double WotFpDcMax;
+        public double WotKrMax;
+        public double AllKrMax;
+        public double KlfEnd;
+        public double MaxIdcPct;
+        public double PeakAirGs;
+        public double OilIdlePsi;
+        public double OilWotMinPsi;
+        public double VoltAvg;
+        public int TransientLeanEvents;
+        public int HealthScore;
+        public Dictionary<int, MafBinStat> Bins = new Dictionary<int, MafBinStat>();
+    }
+
+    public static LogSummary Analyze(string path, int mafStep, double minEct, double maxDTps, int wbOverride, string wbMode, int cmdEqOverride, int ethOverride, double postCatOffset, int wbLagMs, string exportCsv, bool quiet) {
+        var summary = new LogSummary { FileName = Path.GetFileName(path) };
+        Action<string> log = (s) => { if (!quiet) Console.WriteLine(s); };
         byte[] bytes = File.ReadAllBytes(path);
         string magic = Encoding.ASCII.GetString(bytes, 0, Math.Min(4, bytes.Length));
         bool isAutoSave = (magic == "SS\0\0");
@@ -201,16 +256,16 @@ public class HplUniversalParser {
             throw new Exception("Could not locate MET block after channel table.");
         }
 
-        Console.WriteLine("=== FILE & VEHICLE METADATA ===");
-        Console.WriteLine("File: " + Path.GetFileName(path) + " (" + bytes.Length + " bytes" + (isAutoSave ? ", VCM Scanner AutoSave SS format" : "") + ")");
+        log("=== FILE & VEHICLE METADATA ===");
+        log("File: " + Path.GetFileName(path) + " (" + bytes.Length + " bytes" + (isAutoSave ? ", VCM Scanner AutoSave SS format" : "") + ")");
         var vcmMatch = Regex.Match(metText, @"VCM Scanner[^\x20-\x7E]*([\d\.]+)");
-        if (vcmMatch.Success) Console.WriteLine("Scanner: VCM Scanner " + vcmMatch.Groups[1].Value);
+        if (vcmMatch.Success) { summary.ScannerVersion = vcmMatch.Groups[1].Value; log("Scanner: VCM Scanner " + summary.ScannerVersion); }
         var vinMatch = Regex.Match(metText, @"\b([A-HJ-NPR-Z0-9]{17})\b");
-        if (vinMatch.Success) Console.WriteLine("VIN: " + vinMatch.Groups[1].Value);
+        if (vinMatch.Success) { summary.Vin = vinMatch.Groups[1].Value; log("VIN: " + summary.Vin); }
         var calMatches = Regex.Matches(metText, @"\b(\d{8})\b");
         if (calMatches.Count > 0) {
             var cals = calMatches.Cast<Match>().Select(m => m.Groups[1].Value).Distinct().ToArray();
-            Console.WriteLine("OS/Calibration IDs: " + string.Join(", ", cals));
+            log("OS/Calibration IDs: " + string.Join(", ", cals));
         }
 
         // Decompress & parse all CDG blocks
@@ -315,30 +370,34 @@ public class HplUniversalParser {
 
         long minTs = rows.Count > 0 ? rows[0].Item1 : 0;
         long maxTs = rows.Count > 0 ? rows[rows.Count - 1].Item1 : 0;
-        Console.WriteLine(string.Format("Decode Check: blocks={0}, frames={1}, snapshots={2}, exactBlocks={3}, finalPos=0x{4:X}/0x{5:X}",
+        summary.Snapshots = rows.Count;
+        summary.ExactBlocks = allExact;
+        summary.DurationSec = (maxTs - minTs) / 1000.0;
+        summary.SampleHz = rows.Count / Math.Max(1.0, summary.DurationSec);
+        log(string.Format("Decode Check: blocks={0}, frames={1}, snapshots={2}, exactBlocks={3}, finalPos=0x{4:X}/0x{5:X}",
             blockNum, totalFrames, rows.Count, allExact, pos, bytes.Length));
-        Console.WriteLine(string.Format("Duration: {0:F2} s ({1:F2} min), Sample Rate: ~{2:F1} Hz",
-            (maxTs - minTs)/1000.0, (maxTs - minTs)/60000.0, rows.Count / Math.Max(1.0, (maxTs - minTs)/1000.0)));
+        log(string.Format("Duration: {0:F2} s ({1:F2} min), Sample Rate: ~{2:F1} Hz",
+            summary.DurationSec, summary.DurationSec / 60.0, summary.SampleHz));
 
         // Print Channel Inventory
-        Console.WriteLine("\n=== CHANNEL INVENTORY (" + chanList.Count + " channels) ===");
-        Console.WriteLine("ChIdx | ParamId | Hex    | Unit       | Count | Min        | Mean       | Median     | Max        | Known Name");
-        Console.WriteLine("------+---------+--------+------------+-------+------------+------------+------------+------------+-------------------------");
+        log("\n=== CHANNEL INVENTORY (" + chanList.Count + " channels) ===");
+        log("ChIdx | ParamId | Hex    | Unit       | Count | Min        | Mean       | Median     | Max        | Known Name");
+        log("------+---------+--------+------------+-------+------------+------------+------------+------------+-------------------------");
         foreach (var ch in chanList.OrderBy(c => c.ChIdx)) {
             string kname = !string.IsNullOrEmpty(ch.Name) ? ch.Name : KnownPidName(ch.ParamId, ch.Unit);
             if (ch.IsString) {
                 var s = strSamples[ch.ChIdx];
                 var dist = string.Join(", ", s.GroupBy(x => x.Item2).Select(g => g.Key + "(" + g.Count() + ")"));
-                Console.WriteLine(string.Format("{0,5} | {1,7} | 0x{1:X4} | STRING     | {2,5} | {3}", ch.ChIdx, ch.ParamId, s.Count, dist));
+                log(string.Format("{0,5} | {1,7} | 0x{1:X4} | STRING     | {2,5} | {3}", ch.ChIdx, ch.ParamId, s.Count, dist));
                 continue;
             }
             var ns = numSamples[ch.ChIdx];
             if (ns.Count == 0) {
-                Console.WriteLine(string.Format("{0,5} | {1,7} | 0x{1:X4} | {2,-10} |     0 |            |            |            |            | {3}", ch.ChIdx, ch.ParamId, ch.Unit, kname));
+                log(string.Format("{0,5} | {1,7} | 0x{1:X4} | {2,-10} |     0 |            |            |            |            | {3}", ch.ChIdx, ch.ParamId, ch.Unit, kname));
                 continue;
             }
             var vals = ns.Select(x => x.Item2).Where(v => !double.IsNaN(v)).OrderBy(v => v).ToArray();
-            Console.WriteLine(string.Format("{0,5} | {1,7} | 0x{1:X4} | {2,-10} | {3,5} | {4,10:F3} | {5,10:F3} | {6,10:F3} | {7,10:F3} | {8}",
+            log(string.Format("{0,5} | {1,7} | 0x{1:X4} | {2,-10} | {3,5} | {4,10:F3} | {5,10:F3} | {6,10:F3} | {7,10:F3} | {8}",
                 ch.ChIdx, ch.ParamId, ch.Unit, ns.Count, vals[0], vals.Average(), vals[vals.Length/2], vals[vals.Length-1], kname));
         }
 
@@ -361,7 +420,7 @@ public class HplUniversalParser {
                     sw.WriteLine(string.Join(",", line));
                 }
             }
-            Console.WriteLine("\nExported CSV to: " + exportCsv);
+            log("\nExported CSV to: " + exportCsv);
         }
 
         // Auto-detect key tuning channels (supports both P01 SAE and E38 GM enhanced PIDs)
@@ -414,22 +473,27 @@ public class HplUniversalParser {
             else detectedWbMode = "lambda";
         }
 
-        Console.WriteLine("\n=== AUTO-DETECTED TUNING CHANNELS ===");
-        Console.WriteLine(string.Format("RPM=ch{0}, KMH=ch{1}, ECT=ch{2}, IAT=ch{3}, MAP=ch{4}, TPS=ch{5}", rpmCh, kmhCh, ectCh, iatCh, mapCh, tpsCh));
-        Console.WriteLine(string.Format("MAF_Hz=ch{0}, MAF_g/s=ch{1}, STFT1/2=ch{2}/ch{3}, LTFT1/2=ch{4}/ch{5}", mafHzCh, mafGsCh, stft1Ch, stft2Ch, ltft1Ch, ltft2Ch));
-        Console.WriteLine(string.Format("CmdEQ=ch{0}, CmdAFR=ch{1}, Wideband=ch{2} (mode={3}), Ethanol=ch{4}, Spark=ch{5}, KR=ch{6}, IPW1/2=ch{7}/ch{8}",
+        int frpCh    = FindChByPids(chanList, 10);
+        int desFrpCh = FindChByPids(chanList, 6510, 6511);
+        int fpDcCh   = FindChByPids(chanList, 6506);
+        int klfCh    = FindChByPids(chanList, 2610);
+        int oilCh    = FindChByPids(chanList, 2120);
+        if (voltCh < 0) voltCh = FindChByPids(chanList, 66);
+
+        log("\n=== AUTO-DETECTED TUNING CHANNELS ===");
+        log(string.Format("RPM=ch{0}, KMH=ch{1}, ECT=ch{2}, IAT=ch{3}, MAP=ch{4}, TPS=ch{5}", rpmCh, kmhCh, ectCh, iatCh, mapCh, tpsCh));
+        log(string.Format("MAF_Hz=ch{0}, MAF_g/s=ch{1}, STFT1/2=ch{2}/ch{3}, LTFT1/2=ch{4}/ch{5}", mafHzCh, mafGsCh, stft1Ch, stft2Ch, ltft1Ch, ltft2Ch));
+        log(string.Format("CmdEQ=ch{0}, CmdAFR=ch{1}, Wideband=ch{2} (mode={3}), Ethanol=ch{4}, Spark=ch{5}, KR=ch{6}, IPW1/2=ch{7}/ch{8}",
             cmdEqCh, cmdAfrCh, wbCh, detectedWbMode, ethCh, spkCh, krCh, ipw1Ch, ipw2Ch));
+        log(string.Format("FRP=ch{0}, DesFRP=ch{1}, PumpDC=ch{2}, KLF=ch{3}, Oil=ch{4}, Volts=ch{5}", frpCh, desFrpCh, fpDcCh, klfCh, oilCh, voltCh));
 
         // Helper: compute commanded Lambda for a snapshot
         Func<double[], double> getCmdLambda = (d) => {
             if (cmdEqCh >= 0 && d[cmdEqCh] > 0.5 && d[cmdEqCh] < 2.0) {
-                // Note: SAE PID 68 and GM PID 6010 can be EQ (>1 rich) OR Lambda (<1 rich)!
-                // Check unit: if unit is ϕ -> EQ ratio (Lambda = 1/EQ); if unit is λ -> Lambda directly
                 if (channels[cmdEqCh].Unit == "λ") return d[cmdEqCh];
                 return 1.0 / d[cmdEqCh];
             }
             if (cmdAfrCh >= 0 && d[cmdAfrCh] > 5.0) {
-                // Estimate stoich from median warm closed-loop CmdAFR
                 return d[cmdAfrCh] / 14.68;
             }
             return 1.0;
@@ -447,18 +511,62 @@ public class HplUniversalParser {
             return raw;
         };
 
+        // Dynamic Wideband Exhaust Transport-Lag Detection (auto when wbLagMs < 0)
+        int effWbLagMs = wbLagMs;
+        if (wbCh >= 0 && effWbLagMs < 0) {
+            var lags = new List<double>();
+            for (int i = 1; i < rows.Count - 15; i++) {
+                double cPrev = getCmdLambda(rows[i - 1].Item2);
+                double cCur  = getCmdLambda(rows[i].Item2);
+                if (cPrev > 0.96 && cCur < 0.90 && rows[i].Item2[rpmCh] > 2000) {
+                    long t0 = rows[i].Item1;
+                    double targetMid = cCur + (cPrev - cCur) * 0.45;
+                    for (int j = i + 1; j < rows.Count && (rows[j].Item1 - t0) <= 900; j++) {
+                        double wbv = getWbLambda(rows[j].Item2);
+                        if (!double.IsNaN(wbv) && wbv <= targetMid) {
+                            long dt = rows[j].Item1 - t0;
+                            if (dt >= 80 && dt <= 650) lags.Add(dt);
+                            break;
+                        }
+                    }
+                    i += 20; // skip ahead past this PE onset
+                }
+            }
+            if (lags.Count > 0) {
+                lags.Sort();
+                effWbLagMs = (int)Math.Round(lags[lags.Count / 2]);
+            } else {
+                effWbLagMs = 220; // sensible E38/LS WOT exhaust transport lag default
+            }
+            effWbLagMs = Math.Max(100, Math.Min(320, effWbLagMs));
+        } else if (effWbLagMs < 0) {
+            effWbLagMs = 0;
+        }
+        summary.DetectedWbLagMs = effWbLagMs;
+
+        // Helper: look up wideband Lambda shifted forward by effWbLagMs to align with command/airflow at row index i
+        Func<int, double> getAlignedWbLambda = (idx) => {
+            if (wbCh < 0) return double.NaN;
+            if (effWbLagMs <= 0) return getWbLambda(rows[idx].Item2);
+            long targetTs = rows[idx].Item1 + effWbLagMs;
+            int k = idx;
+            while (k + 1 < rows.Count && rows[k].Item1 < targetTs) k++;
+            return getWbLambda(rows[k].Item2);
+        };
+
         // 1. Ethanol / Flex Fuel summary
         if (ethCh >= 0) {
             var ethVals = rows.Where(r => r.Item2[rpmCh] > 400).Select(r => r.Item2[ethCh]).ToArray();
             if (ethVals.Length > 0) {
-                Console.WriteLine(string.Format("\n=== FLEX FUEL / ETHANOL % (ch{0}) ===", ethCh));
-                Console.WriteLine(string.Format("Ethanol: min={0:F1}%, avg={1:F1}%, max={2:F1}%", ethVals.Min(), ethVals.Average(), ethVals.Max()));
+                summary.EthanolAvg = ethVals.Average();
+                log(string.Format("\n=== FLEX FUEL / ETHANOL % (ch{0}) ===", ethCh));
+                log(string.Format("Ethanol: min={0:F1}%, avg={1:F1}%, max={2:F1}%", ethVals.Min(), summary.EthanolAvg, ethVals.Max()));
             }
         }
 
         // 2. Closed-Loop MAF Histogram
         if (mafHzCh >= 0 && stft1Ch >= 0) {
-            Console.WriteLine(string.Format("\n=== CLOSED-LOOP MAF HISTOGRAM ({0} Hz bins | ECT>={1}C | |dTPS|<{2}% | No DFCO | Stoich CL) ===", mafStep, minEct, maxDTps));
+            log(string.Format("\n=== CLOSED-LOOP MAF HISTOGRAM ({0} Hz bins | ECT>={1}C | |dTPS|<{2}% | No DFCO | Stoich CL) ===", mafStep, minEct, maxDTps));
             var clRows = new List<double[]>();
             for (int i = 1; i < rows.Count; i++) {
                 var cur = rows[i].Item2;
@@ -466,18 +574,24 @@ public class HplUniversalParser {
                 if (cur[rpmCh] < 400) continue;
                 if (ectCh >= 0 && cur[ectCh] < minEct) continue;
                 if (tpsCh >= 0 && Math.Abs(cur[tpsCh] - prev[tpsCh]) > maxDTps) continue;
-                if (ipw1Ch >= 0 && cur[ipw1Ch] < 0.8) continue; // skip DFCO
+                if (ipw1Ch >= 0 && cur[ipw1Ch] < 0.8) continue;
                 double cmdLam = getCmdLambda(cur);
-                if (Math.Abs(cmdLam - 1.0) > 0.025) continue; // skip PE/open-loop enrichment
+                if (Math.Abs(cmdLam - 1.0) > 0.025) continue;
                 bool hasTrims = Math.Abs(cur[stft1Ch]) > 0.001 || (ltft1Ch >= 0 && Math.Abs(cur[ltft1Ch]) > 0.001) || (stft2Ch >= 0 && Math.Abs(cur[stft2Ch]) > 0.001);
                 if (!hasTrims) continue;
                 clRows.Add(cur);
             }
-            Console.WriteLine("Qualifying CL steady samples: " + clRows.Count);
+            summary.ClSamples = clRows.Count;
+            log("Qualifying CL steady samples: " + clRows.Count);
             if (clRows.Count > 0) {
+                double allB1 = clRows.Average(r => r[stft1Ch] + (ltft1Ch >= 0 ? r[ltft1Ch] : 0));
+                double allB2 = clRows.Average(r => (stft2Ch >= 0 ? r[stft2Ch] : r[stft1Ch]) + (ltft2Ch >= 0 ? r[ltft2Ch] : (ltft1Ch >= 0 ? r[ltft1Ch] : 0)));
+                summary.ClMeanPct = (allB1 + allB2) / 2.0;
+                summary.BankSplitPct = Math.Abs(allB1 - allB2);
+
                 int minHz = ((int)clRows.Min(r => r[mafHzCh]) / mafStep) * mafStep;
                 int maxHz = (((int)clRows.Max(r => r[mafHzCh]) / mafStep) + 1) * mafStep;
-                Console.WriteLine("Bin Center | Hits | Avg g/s | Avg Tot% | B1 Tot% | B2 Tot% | StdDev% | Mult(75%) | Mult(100%)");
+                log("Bin Center | Hits | Avg g/s | Avg Tot% | B1 Tot% | B2 Tot% | StdDev% | Mult(75%) | Mult(100%)");
                 for (int c = minHz; c <= maxHz; c += mafStep) {
                     double lo = c - mafStep / 2.0, hi = c + mafStep / 2.0;
                     var sub = clRows.Where(r => r[mafHzCh] >= lo && r[mafHzCh] < hi).ToList();
@@ -494,25 +608,30 @@ public class HplUniversalParser {
                     double gs = mafGsCh >= 0 ? sub.Average(r => r[mafGsCh]) : 0;
                     double m75 = 1.0 + (avgTot * 0.75) / 100.0;
                     double m100 = 1.0 + avgTot / 100.0;
-                    Console.WriteLine(string.Format("{0,6} Hz  | {1,4} | {2,7:F2} | {3,7:F2}% | {4,6:F2}% | {5,6:F2}% | {6,6:F2}% | {7,9:F4} | {8,10:F4}",
+                    log(string.Format("{0,6} Hz  | {1,4} | {2,7:F2} | {3,7:F2}% | {4,6:F2}% | {5,6:F2}% | {6,6:F2}% | {7,9:F4} | {8,10:F4}",
                         c, sub.Count, gs, avgTot, b1Avg, b2Avg, std, m75, m100));
+                    if (!summary.Bins.ContainsKey(c)) summary.Bins[c] = new MafBinStat { Hz = c };
+                    var bs = summary.Bins[c];
+                    bs.ClHits = sub.Count; bs.ClAvgGs = gs; bs.ClTotPct = avgTot; bs.ClB1Pct = b1Avg; bs.ClB2Pct = b2Avg;
                 }
             }
         }
 
-        // 3. Wideband Lambda % Error Histogram (All Steady + PE/WOT)
+        // 3. Wideband Lambda % Error Histogram (Lag-Aligned + Optional PostCatOffset)
         if (mafHzCh >= 0 && wbCh >= 0) {
-            string offsetNote = postCatOffset > 0.0 ? string.Format(" | PostCatOffset=-{0:F3}L on PE/WOT", postCatOffset) : "";
-            Console.WriteLine(string.Format("\n=== WIDEBAND LAMBDA ERROR HISTOGRAM ({0} Hz bins | WB ch{1} mode={2}{3}) ===", mafStep, wbCh, detectedWbMode, offsetNote));
-            var wbAll = new List<Tuple<double[], double, double, double>>(); // row, errPct, measLam, cmdLam
+            string offsetNote = postCatOffset > 0.0 ? string.Format(" | PostCat=-{0:F3}L on PE", postCatOffset) : "";
+            string lagNote = effWbLagMs > 0 ? string.Format(" | WbLag={0}ms", effWbLagMs) : " | WbLag=0ms";
+            log(string.Format("\n=== WIDEBAND LAMBDA ERROR HISTOGRAM ({0} Hz bins | WB ch{1} mode={2}{3}{4}) ===", mafStep, wbCh, detectedWbMode, lagNote, offsetNote));
+            var wbAll = new List<Tuple<double[], double, double, double>>();
             var wbPe  = new List<Tuple<double[], double, double, double>>();
+            var wbPeRaw = new List<double>();
             for (int i = 1; i < rows.Count; i++) {
                 var cur = rows[i].Item2;
                 var prev = rows[i - 1].Item2;
                 if (cur[rpmCh] < 400) continue;
                 if (ectCh >= 0 && cur[ectCh] < minEct) continue;
                 if (ipw1Ch >= 0 && cur[ipw1Ch] < 0.8) continue;
-                double rawLam = getWbLambda(cur);
+                double rawLam = getAlignedWbLambda(i);
                 double cLam = getCmdLambda(cur);
                 if (double.IsNaN(rawLam) || rawLam < 0.55 || rawLam > 1.35 || cLam < 0.55 || cLam > 1.25) continue;
                 bool isPe = cLam < 0.96 || (tpsCh >= 0 && cur[tpsCh] > 70.0);
@@ -520,13 +639,31 @@ public class HplUniversalParser {
                 double errPct = ((adjLam / cLam) - 1.0) * 100.0;
                 bool steady = (tpsCh < 0) || Math.Abs(cur[tpsCh] - prev[tpsCh]) <= maxDTps;
                 if (steady) wbAll.Add(Tuple.Create(cur, errPct, adjLam, cLam));
-                if (isPe) wbPe.Add(Tuple.Create(cur, errPct, adjLam, cLam));
+                if (isPe) {
+                    wbPe.Add(Tuple.Create(cur, errPct, adjLam, cLam));
+                    // Only include truly settled WOT (skip lift-off puddle spikes <0.72 and shift lean slugs >1.02)
+                    int futureIdx = i;
+                    long fTs = rows[i].Item1 + effWbLagMs;
+                    while (futureIdx + 1 < rows.Count && rows[futureIdx].Item1 < fTs) futureIdx++;
+                    bool stillWot = (tpsCh < 0 || rows[futureIdx].Item2[tpsCh] >= 80.0) && getCmdLambda(rows[futureIdx].Item2) < 0.94;
+                    if (stillWot && cur[rpmCh] >= 3500 && (tpsCh < 0 || cur[tpsCh] >= 85.0) && rawLam >= 0.72 && rawLam <= 1.02) {
+                        wbPeRaw.Add(rawLam);
+                    }
+                }
             }
-            Console.WriteLine("Steady WB samples: " + wbAll.Count + " | PE/WOT WB samples: " + wbPe.Count);
+            summary.WotSamples = wbPeRaw.Count;
+            if (wbPeRaw.Count > 0) {
+                summary.WotWbLamRaw = wbPeRaw.Average();
+                summary.WotWbLamAdj = summary.WotWbLamRaw - postCatOffset;
+                var wotCmds = wbPe.Where(x => x.Item1[rpmCh] >= 3500 && (tpsCh < 0 || x.Item1[tpsCh] >= 85.0) && x.Item4 < 0.94).Select(x => x.Item4).ToList();
+                summary.WotCmdLam   = wotCmds.Count > 0 ? wotCmds.Average() : 0.859;
+                summary.WotErrPct   = ((summary.WotWbLamAdj / summary.WotCmdLam) - 1.0) * 100.0;
+            }
+            log("Steady WB samples: " + wbAll.Count + " | PE/WOT WB samples: " + wbPe.Count);
             if (wbAll.Count > 0) {
                 int minHz = ((int)wbAll.Min(x => x.Item1[mafHzCh]) / mafStep) * mafStep;
                 int maxHz = (((int)wbAll.Max(x => x.Item1[mafHzCh]) / mafStep) + 1) * mafStep;
-                Console.WriteLine("Bin Center | Hits | Avg g/s | WB Err% | MeasLam | CmdLam | PE Hits | PE Err% | Mult(75%)");
+                log("Bin Center | Hits | Avg g/s | WB Err% | MeasLam | CmdLam | PE Hits | PE Err% | Mult(75%)");
                 for (int c = minHz; c <= maxHz; c += mafStep) {
                     double lo = c - mafStep / 2.0, hi = c + mafStep / 2.0;
                     var sub = wbAll.Where(x => x.Item1[mafHzCh] >= lo && x.Item1[mafHzCh] < hi).ToList();
@@ -537,50 +674,173 @@ public class HplUniversalParser {
                     double peErr = subPe.Count > 0 ? subPe.Average(x => x.Item2) : double.NaN;
                     double gs = mafGsCh >= 0 ? src.Average(x => x.Item1[mafGsCh]) : 0;
                     double m75 = 1.0 + (avgErr * 0.75) / 100.0;
+                    double mLamAvg = src.Average(x => x.Item3);
+                    double cLamAvg = src.Average(x => x.Item4);
                     string peStr = double.IsNaN(peErr) ? "    -  " : string.Format("{0,6:F2}%", peErr);
-                    Console.WriteLine(string.Format("{0,6} Hz  | {1,4} | {2,7:F2} | {3,6:F2}% | {4,7:F3} | {5,6:F3} | {6,7} | {7} | {8,9:F4}",
-                        c, sub.Count, gs, avgErr, src.Average(x => x.Item3), src.Average(x => x.Item4), subPe.Count, peStr, m75));
+                    log(string.Format("{0,6} Hz  | {1,4} | {2,7:F2} | {3,6:F2}% | {4,7:F3} | {5,6:F3} | {6,7} | {7} | {8,9:F4}",
+                        c, sub.Count, gs, avgErr, mLamAvg, cLamAvg, subPe.Count, peStr, m75));
+                    if (!summary.Bins.ContainsKey(c)) summary.Bins[c] = new MafBinStat { Hz = c };
+                    var bs = summary.Bins[c];
+                    bs.WbHits = sub.Count; bs.PeHits = subPe.Count; bs.WbErrPct = avgErr;
+                    bs.PeErrPct = double.IsNaN(peErr) ? avgErr : peErr;
+                    bs.WbLam = mLamAvg; bs.CmdLam = cLamAvg;
+                    if (bs.ClAvgGs <= 0) bs.ClAvgGs = gs;
                 }
             }
         }
 
-        // 4. Knock, High-Load / WOT, IDC, & Health Checks
-        Console.WriteLine("\n=== HEALTH, KNOCK, PE & HIGH-LOAD CHECKS ===");
+        // 4. Transient / Tip-In Lean-Spike & Knock Audit
+        if (tpsCh >= 0 && wbCh >= 0) {
+            var tipIns = new List<string>();
+            int leanSpikes = 0;
+            for (int i = 4; i < rows.Count - 10; i++) {
+                var cur = rows[i].Item2;
+                if (cur[rpmCh] < 1500) continue;
+                if (ectCh >= 0 && cur[ectCh] < minEct) continue;
+                // Find ~150ms earlier row
+                int pIdx = i - 1;
+                while (pIdx > 0 && (rows[i].Item1 - rows[pIdx].Item1) < 120) pIdx--;
+                double dTps = cur[tpsCh] - rows[pIdx].Item2[tpsCh];
+                if (dTps >= 18.0 && cur[tpsCh] >= 35.0) {
+                    long t0 = rows[i].Item1;
+                    double worstErr = -999, worstLam = 0, cmdAtWorst = 1.0, maxTipKr = 0;
+                    for (int j = i; j < rows.Count && (rows[j].Item1 - t0) <= 600; j++) {
+                        double cL = getCmdLambda(rows[j].Item2);
+                        double wL = getAlignedWbLambda(j);
+                        if (!double.IsNaN(wL) && wL < 1.30 && cL > 0.65) {
+                            double adj = (cL < 0.96 && postCatOffset > 0) ? (wL - postCatOffset) : wL;
+                            double ep = ((adj / cL) - 1.0) * 100.0;
+                            if (ep > worstErr) { worstErr = ep; worstLam = adj; cmdAtWorst = cL; }
+                        }
+                        if (krCh >= 0 && rows[j].Item2[krCh] > maxTipKr) maxTipKr = rows[j].Item2[krCh];
+                    }
+                    if (worstErr > 6.5 || maxTipKr > 0.5) {
+                        leanSpikes++;
+                        tipIns.Add(string.Format("  t={0:F1}s | dTPS=+{1:F0}% (to {2:F0}%) @ {3:F0} RPM | PeakTipInLam={4:F3} vs {5:F3} ({6:+0.0;-0.0}%) | TipKR={7:F2} deg",
+                            t0 / 1000.0, dTps, cur[tpsCh], cur[rpmCh], worstLam, cmdAtWorst, worstErr, maxTipKr));
+                    }
+                    // Cooldown 1.0s
+                    while (i + 1 < rows.Count && (rows[i].Item1 - t0) < 1000) i++;
+                }
+            }
+            summary.TransientLeanEvents = leanSpikes;
+            log(string.Format("\n=== TRANSIENT / TIP-IN AUDIT (dTPS>=18%/150ms, lag-aligned {0}ms) ===", effWbLagMs));
+            log("Flagged tip-in lean/KR events (>6.5% lean or >0.5 deg KR): " + leanSpikes);
+            foreach (var s in tipIns.Take(6)) log(s);
+        }
+
+        // 5. Knock, High-Load / WOT, FPCM, IDC, & Mechanical Checks
+        log("\n=== HEALTH, KNOCK, PE & HIGH-LOAD CHECKS ===");
         if (krCh >= 0) {
             var krEvents = rows.Where(r => r.Item2[krCh] > 0.1).ToList();
-            Console.WriteLine(string.Format("Knock Retard (ch{0}): events={1}, max={2:F2} deg", krCh, krEvents.Count, krEvents.Count > 0 ? krEvents.Max(r => r.Item2[krCh]) : 0.0));
+            summary.AllKrMax = krEvents.Count > 0 ? krEvents.Max(r => r.Item2[krCh]) : 0.0;
+            log(string.Format("Knock Retard (ch{0}): events={1}, max={2:F2} deg", krCh, krEvents.Count, summary.AllKrMax));
             foreach (var r in krEvents.OrderByDescending(x => x.Item2[krCh]).Take(8)) {
                 var d = r.Item2;
-                Console.WriteLine(string.Format("  KR={0:F2} deg @ t={1:F1}s | RPM={2:F0} TPS={3:F1}% MAP={4:F0}kPa Spk={5:F1} IAT={6:F0}C",
+                log(string.Format("  KR={0:F2} deg @ t={1:F1}s | RPM={2:F0} TPS={3:F1}% MAP={4:F0}kPa Spk={5:F1} IAT={6:F0}C",
                     d[krCh], r.Item1/1000.0, d[rpmCh], tpsCh>=0?d[tpsCh]:0, mapCh>=0?d[mapCh]:0, spkCh>=0?d[spkCh]:0, iatCh>=0?d[iatCh]:0));
             }
         }
         if (ipw1Ch >= 0) {
-            double maxIdc = rows.Max(r => (r.Item2[ipw1Ch] * r.Item2[rpmCh]) / 1200.0);
-            Console.WriteLine(string.Format("Max Injector Duty Cycle (B1): {0:F1}% (max IPW={1:F2} ms)", maxIdc, rows.Max(r => r.Item2[ipw1Ch])));
+            summary.MaxIdcPct = rows.Max(r => (r.Item2[ipw1Ch] * r.Item2[rpmCh]) / 1200.0);
+            log(string.Format("Max Injector Duty Cycle (B1): {0:F1}% (max IPW={1:F2} ms)", summary.MaxIdcPct, rows.Max(r => r.Item2[ipw1Ch])));
         }
+        if (mafGsCh >= 0 && rows.Count > 0) summary.PeakAirGs = rows.Max(r => r.Item2[mafGsCh]);
+        if (klfCh >= 0 && rows.Count > 0) summary.KlfEnd = rows[rows.Count - 1].Item2[klfCh];
+
         var misChans = chanList.Where(c => c.ParamId >= 3100 && c.ParamId <= 3107).ToList();
         if (misChans.Count > 0) {
             double totalMis = misChans.Sum(c => numSamples[c.ChIdx].Where(x => !double.IsNaN(x.Item2)).Select(x => x.Item2).DefaultIfEmpty(0).Max());
-            Console.WriteLine("Misfire Cylinders 1-8 max count sum: " + totalMis.ToString("F0"));
+            log("Misfire Cylinders 1-8 max count sum: " + totalMis.ToString("F0"));
         }
         if (voltCh >= 0) {
             var runV = rows.Where(r => r.Item2[rpmCh] > 500).Select(r => r.Item2[voltCh]).ToArray();
-            if (runV.Length > 0) Console.WriteLine(string.Format("Battery Voltage (running): min={0:F2}V, avg={1:F2}V, max={2:F2}V", runV.Min(), runV.Average(), runV.Max()));
+            if (runV.Length > 0) {
+                summary.VoltAvg = runV.Average();
+                log(string.Format("Battery Voltage (running): min={0:F2}V, avg={1:F2}V, max={2:F2}V", runV.Min(), summary.VoltAvg, runV.Max()));
+            }
         }
-        // High-load summary
+        if (oilCh >= 0) {
+            var warmIdleOil = rows.Where(r => r.Item2[rpmCh] > 500 && r.Item2[rpmCh] < 1100 && (ectCh < 0 || r.Item2[ectCh] >= minEct) && (kmhCh < 0 || r.Item2[kmhCh] < 3)).Select(r => r.Item2[oilCh] * 0.145038).ToArray();
+            var wotOil = rows.Where(r => r.Item2[rpmCh] > 4500 && (tpsCh < 0 || r.Item2[tpsCh] > 80)).Select(r => r.Item2[oilCh] * 0.145038).ToArray();
+            if (warmIdleOil.Length > 0) summary.OilIdlePsi = warmIdleOil.Average();
+            if (wotOil.Length > 0) summary.OilWotMinPsi = wotOil.Min();
+        }
+
+        // High-load & WOT FPCM stats
         var hiLoad = rows.Where(r => r.Item2[rpmCh] > 2500 && ((tpsCh >= 0 && r.Item2[tpsCh] > 50) || (mapCh >= 0 && r.Item2[mapCh] > 85))).ToList();
-        Console.WriteLine("High-load frames (RPM>2500 & TPS>50% or MAP>85kPa): " + hiLoad.Count);
+        var wotStrict = rows.Where(r => r.Item2[rpmCh] > 3500 && (tpsCh >= 0 ? r.Item2[tpsCh] >= 85 : (mapCh >= 0 && r.Item2[mapCh] >= 90))).ToList();
+        if (wotStrict.Count > 0) {
+            if (frpCh >= 0) { summary.WotFrpAvg = wotStrict.Average(r => r.Item2[frpCh]); summary.WotFrpMin = wotStrict.Min(r => r.Item2[frpCh]); }
+            if (desFrpCh >= 0) summary.WotDesFrpAvg = wotStrict.Average(r => r.Item2[desFrpCh]);
+            if (fpDcCh >= 0) summary.WotFpDcMax = wotStrict.Max(r => r.Item2[fpDcCh]);
+            if (krCh >= 0) summary.WotKrMax = wotStrict.Max(r => r.Item2[krCh]);
+        }
+        log("High-load frames (RPM>2500 & TPS>50% or MAP>85kPa): " + hiLoad.Count);
         foreach (var r in hiLoad.OrderByDescending(x => mafGsCh >= 0 ? x.Item2[mafGsCh] : x.Item2[rpmCh]).Take(8)) {
             var d = r.Item2;
             double mLam = getWbLambda(d), cLam = getCmdLambda(d);
             double idc = ipw1Ch >= 0 ? (d[ipw1Ch] * d[rpmCh]) / 1200.0 : 0;
             string preCatNote = (postCatOffset > 0.0 && !double.IsNaN(mLam)) ? string.Format(" (EstPreCat={0:F3})", mLam - postCatOffset) : "";
-            Console.WriteLine(string.Format("  t={0:F1}s | RPM={1:F0} TPS={2:F1}% MAP={3:F0} | MAF={4:F0}Hz/{5:F1}g/s | CmdLam={6:F3} WBLam={7:F3}{8} | Spk={9:F1} KR={10:F1} | IDC={11:F1}%",
+            log(string.Format("  t={0:F1}s | RPM={1:F0} TPS={2:F1}% MAP={3:F0} | MAF={4:F0}Hz/{5:F1}g/s | CmdLam={6:F3} WBLam={7:F3}{8} | Spk={9:F1} KR={10:F1} | IDC={11:F1}%",
                 r.Item1/1000.0, d[rpmCh], tpsCh>=0?d[tpsCh]:0, mapCh>=0?d[mapCh]:0,
                 mafHzCh>=0?d[mafHzCh]:0, mafGsCh>=0?d[mafGsCh]:0, cLam, double.IsNaN(mLam)?0:mLam, preCatNote,
                 spkCh>=0?d[spkCh]:0, krCh>=0?d[krCh]:0, idc));
         }
+
+        // 6. 0-100 Log Health Scorecard
+        int score = 100;
+        var checks = new List<string>();
+        if (summary.ClSamples > 20) {
+            double absCl = Math.Abs(summary.ClMeanPct);
+            string st = absCl <= 2.0 ? "PASS" : (absCl <= 4.0 ? "WARN" : "ALERT");
+            if (st == "WARN") score -= 6; else if (st == "ALERT") score -= 14;
+            checks.Add(string.Format("  [{0,-5}] Closed-Loop Convergence:  {1:+0.00;-0.00}% mean trim ({2} steady pts)", st, summary.ClMeanPct, summary.ClSamples));
+
+            string bs = summary.BankSplitPct <= 2.5 ? "PASS" : (summary.BankSplitPct <= 4.5 ? "WARN" : "ALERT");
+            if (bs == "WARN") score -= 5; else if (bs == "ALERT") score -= 12;
+            checks.Add(string.Format("  [{0,-5}] Bank-to-Bank Balance:     {1:F2}% B1-B2 split", bs, summary.BankSplitPct));
+        }
+        if (summary.WotSamples > 5) {
+            double absW = Math.Abs(summary.WotErrPct);
+            string ws = absW <= 2.5 ? "PASS" : (absW <= 5.0 ? "WARN" : "ALERT");
+            if (ws == "WARN") score -= 8; else if (ws == "ALERT") score -= 18;
+            checks.Add(string.Format("  [{0,-5}] WOT Lambda Accuracy:      {1:F3} vs {2:F3} cmd ({3:+0.00;-0.00}% | lag={4}ms{5})",
+                ws, summary.WotWbLamAdj, summary.WotCmdLam, summary.WotErrPct, effWbLagMs, postCatOffset > 0 ? string.Format(", -{0:F3}L post-cat", postCatOffset) : ""));
+        }
+        if (wotStrict.Count > 0 && frpCh >= 0) {
+            double refP = summary.WotDesFrpAvg > 100 ? summary.WotDesFrpAvg : 400.0;
+            double droop = refP - summary.WotFrpAvg;
+            string fs = (droop <= 12 && summary.WotFpDcMax < 97) ? "PASS" : (droop <= 25 ? "WARN" : "ALERT");
+            if (fs == "WARN") score -= 10; else if (fs == "ALERT") score -= 22;
+            checks.Add(string.Format("  [{0,-5}] WOT Fuel Rail Pressure:   {1:F1} kPa avg (min {2:F0}, des {3:F0}, max DC {4:F1}%)",
+                fs, summary.WotFrpAvg, summary.WotFrpMin, refP, summary.WotFpDcMax));
+        }
+        if (wotStrict.Count > 0 && krCh >= 0) {
+            string ks = (summary.WotKrMax <= 0.5 && summary.KlfEnd <= 0.05) ? "PASS" : (summary.WotKrMax <= 1.5 ? "WARN" : "ALERT");
+            if (ks == "WARN") score -= 8; else if (ks == "ALERT") score -= 20;
+            checks.Add(string.Format("  [{0,-5}] WOT Knock & KLF:          max WOT KR={1:F2} deg | end KLF={2:F3}", ks, summary.WotKrMax, summary.KlfEnd));
+        }
+        if (ipw1Ch >= 0 && summary.MaxIdcPct > 0) {
+            string is_ = summary.MaxIdcPct <= 80.0 ? "PASS" : (summary.MaxIdcPct <= 90.0 ? "WARN" : "ALERT");
+            if (is_ == "WARN") score -= 7; else if (is_ == "ALERT") score -= 15;
+            checks.Add(string.Format("  [{0,-5}] Injector Duty Cycle:      {1:F1}% peak IDC", is_, summary.MaxIdcPct));
+        }
+        if (oilCh >= 0 && (summary.OilIdlePsi > 0 || summary.OilWotMinPsi > 0)) {
+            string os = (summary.OilIdlePsi >= 22 && (summary.OilWotMinPsi == 0 || summary.OilWotMinPsi >= 45)) ? "PASS" : "WARN";
+            if (os == "WARN") score -= 10;
+            checks.Add(string.Format("  [{0,-5}] Oil Pressure:             {1:F1} psi warm idle | {2:F1} psi min WOT", os, summary.OilIdlePsi, summary.OilWotMinPsi));
+        }
+        if (voltCh >= 0 && summary.VoltAvg > 0) {
+            string vs = (summary.VoltAvg >= 13.4 && summary.VoltAvg <= 15.2) ? "PASS" : "WARN";
+            if (vs == "WARN") score -= 6;
+            checks.Add(string.Format("  [{0,-5}] Charging Voltage:         {1:F2} V running avg", vs, summary.VoltAvg));
+        }
+        summary.HealthScore = Math.Max(0, score);
+        log(string.Format("\n=== LOG HEALTH SCORECARD: {0}/100 ===", summary.HealthScore));
+        foreach (var c in checks) log(c);
+
+        return summary;
     }
 }
 '@
@@ -588,4 +848,57 @@ public class HplUniversalParser {
 if (-not ("HplUniversalParser" -as [type])) {
     Add-Type -TypeDefinition $csCode
 }
-[HplUniversalParser]::Analyze($Path, $MafStep, $MinEct, $MaxDTps, $WidebandCh, $WidebandMode, $CmdEqCh, $EthanolCh, $PostCatOffset, $ExportCsv)
+$curSum = [HplUniversalParser]::Analyze($Path, $MafStep, $MinEct, $MaxDTps, $WidebandCh, $WidebandMode, $CmdEqCh, $EthanolCh, $PostCatOffset, $WbLagMs, $ExportCsv, $false)
+
+if (-not [string]::IsNullOrWhiteSpace($ComparePrev)) {
+    if (-not (Test-Path -LiteralPath $ComparePrev)) {
+        Write-Warning "ComparePrev file not found: $ComparePrev"
+    } else {
+        $prevSum = [HplUniversalParser]::Analyze($ComparePrev, $MafStep, $MinEct, $MaxDTps, $WidebandCh, $WidebandMode, $CmdEqCh, $EthanolCh, $PostCatOffset, $WbLagMs, "", $true)
+        Write-Output ""
+        Write-Output ("=== REVISION CONVERGENCE DIFF: {0}  ->  {1} ===" -f $prevSum.FileName, $curSum.FileName)
+        Write-Output ("Metric                    | Previous      | Current       | Delta")
+        Write-Output ("--------------------------+---------------+---------------+---------------")
+        Write-Output ("Health Score (/100)       | {0,13} | {1,13} | {2:+0;-0;0}" -f $prevSum.HealthScore, $curSum.HealthScore, ($curSum.HealthScore - $prevSum.HealthScore))
+        Write-Output ("Ethanol Avg (%)           | {0,12:F1}% | {1,12:F1}% | {2:+0.0;-0.0;0.0}%" -f $prevSum.EthanolAvg, $curSum.EthanolAvg, ($curSum.EthanolAvg - $prevSum.EthanolAvg))
+        Write-Output ("CL Mean Trim (%)          | {0,12:+0.00;-0.00}% | {1,12:+0.00;-0.00}% | {2:+0.00;-0.00}%" -f $prevSum.ClMeanPct, $curSum.ClMeanPct, ($curSum.ClMeanPct - $prevSum.ClMeanPct))
+        Write-Output ("B1-B2 Bank Split (%)      | {0,12:F2}% | {1,12:F2}% | {2:+0.00;-0.00}%" -f $prevSum.BankSplitPct, $curSum.BankSplitPct, ($curSum.BankSplitPct - $prevSum.BankSplitPct))
+        Write-Output ("WOT Pre-Cat Est Lambda    | {0,13:F3} | {1,13:F3} | {2:+0.000;-0.000}" -f $prevSum.WotWbLamAdj, $curSum.WotWbLamAdj, ($curSum.WotWbLamAdj - $prevSum.WotWbLamAdj))
+        Write-Output ("WOT Fuel Error (%)        | {0,12:+0.00;-0.00}% | {1,12:+0.00;-0.00}% | {2:+0.00;-0.00}%" -f $prevSum.WotErrPct, $curSum.WotErrPct, ($curSum.WotErrPct - $prevSum.WotErrPct))
+        Write-Output ("WOT Fuel Pressure (kPa)   | {0,13:F1} | {1,13:F1} | {2:+0.0;-0.0} kPa" -f $prevSum.WotFrpAvg, $curSum.WotFrpAvg, ($curSum.WotFrpAvg - $prevSum.WotFrpAvg))
+        Write-Output ("WOT Max Pump DC (%)       | {0,12:F1}% | {1,12:F1}% | {2:+0.0;-0.0}%" -f $prevSum.WotFpDcMax, $curSum.WotFpDcMax, ($curSum.WotFpDcMax - $prevSum.WotFpDcMax))
+        Write-Output ("WOT Max KR (deg)          | {0,13:F2} | {1,13:F2} | {2:+0.00;-0.00}" -f $prevSum.WotKrMax, $curSum.WotKrMax, ($curSum.WotKrMax - $prevSum.WotKrMax))
+        Write-Output ("Peak Airflow (g/s)        | {0,13:F1} | {1,13:F1} | {2:+0.0;-0.0} g/s" -f $prevSum.PeakAirGs, $curSum.PeakAirGs, ($curSum.PeakAirGs - $prevSum.PeakAirGs))
+        Write-Output ("Peak IDC (%)              | {0,12:F1}% | {1,12:F1}% | {2:+0.0;-0.0}%" -f $prevSum.MaxIdcPct, $curSum.MaxIdcPct, ($curSum.MaxIdcPct - $prevSum.MaxIdcPct))
+    }
+}
+
+if (-not [string]::IsNullOrWhiteSpace($JsonSummaryOut)) {
+    $binsOut = @($curSum.Bins.Values | Sort-Object Hz | ForEach-Object {
+        [ordered]@{
+            hz = $_.Hz; clHits = $_.ClHits; clAvgGs = [Math]::Round($_.ClAvgGs, 3); clTotPct = [Math]::Round($_.ClTotPct, 3)
+            clB1Pct = [Math]::Round($_.ClB1Pct, 3); clB2Pct = [Math]::Round($_.ClB2Pct, 3)
+            wbHits = $_.WbHits; peHits = $_.PeHits; wbErrPct = [Math]::Round($_.WbErrPct, 3)
+            peErrPct = [Math]::Round($_.PeErrPct, 3); wbLam = [Math]::Round($_.WbLam, 4); cmdLam = [Math]::Round($_.CmdLam, 4)
+        }
+    })
+    $obj = [ordered]@{
+        fileName = $curSum.FileName; scannerVersion = $curSum.ScannerVersion; vin = $curSum.Vin
+        snapshots = $curSum.Snapshots; exactBlocks = $curSum.ExactBlocks
+        durationSec = [Math]::Round($curSum.DurationSec, 2); sampleHz = [Math]::Round($curSum.SampleHz, 1)
+        ethanolAvg = [Math]::Round($curSum.EthanolAvg, 2); detectedWbLagMs = $curSum.DetectedWbLagMs
+        postCatOffset = $PostCatOffset; healthScore = $curSum.HealthScore
+        clMeanPct = [Math]::Round($curSum.ClMeanPct, 3); bankSplitPct = [Math]::Round($curSum.BankSplitPct, 3); clSamples = $curSum.ClSamples
+        wotWbLamRaw = [Math]::Round($curSum.WotWbLamRaw, 4); wotWbLamAdj = [Math]::Round($curSum.WotWbLamAdj, 4)
+        wotCmdLam = [Math]::Round($curSum.WotCmdLam, 4); wotErrPct = [Math]::Round($curSum.WotErrPct, 3); wotSamples = $curSum.WotSamples
+        wotFrpAvg = [Math]::Round($curSum.WotFrpAvg, 1); wotFrpMin = [Math]::Round($curSum.WotFrpMin, 1); wotFpDcMax = [Math]::Round($curSum.WotFpDcMax, 1)
+        wotKrMax = [Math]::Round($curSum.WotKrMax, 2); allKrMax = [Math]::Round($curSum.AllKrMax, 2); klfEnd = [Math]::Round($curSum.KlfEnd, 3)
+        maxIdcPct = [Math]::Round($curSum.MaxIdcPct, 1); peakAirGs = [Math]::Round($curSum.PeakAirGs, 1)
+        oilIdlePsi = [Math]::Round($curSum.OilIdlePsi, 1); oilWotMinPsi = [Math]::Round($curSum.OilWotMinPsi, 1)
+        voltAvg = [Math]::Round($curSum.VoltAvg, 2); transientLeanEvents = $curSum.TransientLeanEvents
+        bins = $binsOut
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($JsonSummaryOut, ($obj | ConvertTo-Json -Depth 6), $utf8NoBom)
+    Write-Output ("Wrote JSON summary: {0}" -f $JsonSummaryOut)
+}

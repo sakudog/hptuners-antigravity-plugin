@@ -56,8 +56,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\co
 - `-WidebandMode <auto|lambda|eq|afr1465|afr1470>` — Specify how the wideband channel is scaled (default `auto`).
 - `-CmdEqCh <chIdx>` — Override auto-detected Commanded EQ Ratio / Lambda channel index.
 - `-PostCatOffset <lambda>` — Optional post-high-flow-cat wideband lean bias (e.g., `0.025`–`0.035`) subtracted during PE/WOT to display estimated pre-cat combustion Lambda without altering stoich closed-loop readings.
+- `-WbLagMs <auto|-1|int>` — Dynamic wideband exhaust transport-lag alignment (default `-1` = auto-detected from PE onset transitions, clamped `100–500 ms`; pass `0` to disable).
+- `-ComparePrev "<prev.hpl>"` — Prints a side-by-side **Revision Convergence Diff** table (Health Score, CL Mean Trim, B1–B2 Split, WOT Pre-Cat Lambda, WOT FRP, Pump DC, WOT KR, Peak Airflow, Peak IDC).
+- `-JsonSummaryOut "<summary.json>"` — Exports structured per-bin CL/WB histograms and scorecard metrics for `calc_maf_update.ps1` and automated workflows.
 - `-ExportCsv "<path.csv>"` — Export time-aligned decoded log data to CSV for custom charting or revision comparisons.
-- **VCM Scanner Beta `5.3.x` Support:** Natively reads embedded UTF-8 channel names in `5.3.x` `SC` descriptor blocks while staying 100% backward-compatible with `5.2` and `SS` AutoSave logs.
+- **VCM Scanner Beta `5.3.x` Support:** Natively reads embedded UTF-8 channel names in `5.3.x` `SC` descriptor blocks (both saved `HPT ` and unsaved `SS` AutoSave logs) while staying 100% backward-compatible with `5.2`.
+- **Automatic Diagnostics:** Outputs a **0–100 Log Health Scorecard** (`PASS`/`WARN`/`ALERT` across 8 pillars) and a **Transient / Tip-In Lean & KR Audit** (`dTPS >= 18%/150ms`).
 
 ### Step 2: Verify Channel Mapping & Vehicle Profile
 1. Inspect the parser's **Metadata** output (VCM Scanner version, VIN, OS/Calibration IDs) and **Channel Inventory** (all `ChIdx`, `ParamId`, `Unit`, sample counts, min/mean/median/max).
@@ -134,6 +138,13 @@ When tuning a local `.hpt` file on Windows, prefer driving **HP Tuners VCM Edito
    # Or apply a uniform scalar value (set / add / mult) with full readback verification
    powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action set-table -TableMatch "12080" -Mode set -Value 1000
 
+   # Apply a multi-table JSON batch manifest (BEFORE read -> verified edits -> Diff Markdown -> safety-gated Save As in ONE fast pass!)
+   powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action apply-batch -ManifestPath "<scratch>\edit_plan.json" -DiffOutPath "<scratch>\diff.md"
+
+   # Deterministic paste-ready MAF table updater (damping + deadband + clamp + strict monotonicity)
+   $mafCalc = "$env:USERPROFILE\.gemini\config\plugins\hptuners-tuning\skills\hptuners-maf-tuning\scripts\calc_maf_update.ps1"
+   powershell -NoProfile -ExecutionPolicy Bypass -File $mafCalc -BeforeTsv "<scratch>\maf_before.tsv" -LogPath "C:\path\to\Drive.hpl" -PostCatOffset 0.030 -Damping 0.65 -OutTsv "<scratch>\maf_after.tsv" -CopyToClipboard
+
    # Close open table windows between multi-table edits
    powershell -NoProfile -ExecutionPolicy Bypass -File $vcm -Action close-tables
    ```
@@ -172,6 +183,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action load-layout -L
 
 # One-shot chained macro: Connect -> Repoll Supported Parameters -> Start Scanning
 powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action connect-and-log
+
+# Live pre-drive Channels audit (flags any Unsupported or blank channels before driving!)
+powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action verify-channels
 
 # One-shot post-drive macro: Stop Scanning -> Save Log As (never overwrites) -> Run parse_hpl.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File $scan -Action stop-save-analyze `
