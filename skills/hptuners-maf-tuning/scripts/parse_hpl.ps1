@@ -201,6 +201,15 @@ public class HplUniversalParser {
         public double OilIdlePsi;
         public double OilWotMinPsi;
         public double VoltAvg;
+        public double VoltMinWarm;
+        public double VoltMinHighRpm;
+        public int VoltDipHighRpmFrames;
+        public int VoltDipPeOffHighRpmFrames;
+        public int VoltDipPeOnFrames;
+        public string VoltDiagnosis;
+        public double IdleFanTrimShiftPct;
+        public double IdleMaxIatC;
+        public double C5FprTrimSwingPct;
         public int TransientLeanEvents;
         public int HealthScore;
         public Dictionary<int, MafBinStat> Bins = new Dictionary<int, MafBinStat>();
@@ -754,10 +763,97 @@ public class HplUniversalParser {
             log("Misfire Cylinders 1-8 max count sum: " + totalMis.ToString("F0"));
         }
         if (voltCh >= 0) {
-            var runV = rows.Where(r => r.Item2[rpmCh] > 500).Select(r => r.Item2[voltCh]).ToArray();
+            var runV = rows.Where(r => r.Item2[rpmCh] > 500 && r.Item2[voltCh] > 4.0).Select(r => r.Item2[voltCh]).ToArray();
             if (runV.Length > 0) {
                 summary.VoltAvg = runV.Average();
-                log(string.Format("Battery Voltage (running): min={0:F2}V, avg={1:F2}V, max={2:F2}V", runV.Min(), summary.VoltAvg, runV.Max()));
+                // Warm running voltage excludes cold crank-to-run transients and uninitialized 0V pre-packet frames
+                var warmRun = rows.Where(r => r.Item2[rpmCh] >= 500 && r.Item2[voltCh] > 4.0 && (ectCh < 0 || r.Item2[ectCh] >= 60.0)).ToList();
+                var warmV = warmRun.Select(r => r.Item2[voltCh]).ToArray();
+                summary.VoltMinWarm = warmV.Length > 0 ? warmV.Min() : runV.Min();
+                var hiRpmRows = warmRun.Where(r => r.Item2[rpmCh] >= 4000.0).ToList();
+                summary.VoltMinHighRpm = hiRpmRows.Count > 0 ? hiRpmRows.Min(r => r.Item2[voltCh]) : summary.VoltMinWarm;
+
+                var dipRows = warmRun.Where(r => r.Item2[rpmCh] >= 1500.0 && r.Item2[voltCh] < 12.6).ToList();
+                var dipHi = dipRows.Where(r => r.Item2[rpmCh] >= 4000.0).ToList();
+                var dipPeOffHi = dipHi.Where(r => getCmdLambda(r.Item2) >= 0.96).ToList();
+                var dipPeOn = dipRows.Where(r => getCmdLambda(r.Item2) < 0.96).ToList();
+                summary.VoltDipHighRpmFrames = dipHi.Count;
+                summary.VoltDipPeOffHighRpmFrames = dipPeOffHi.Count;
+                summary.VoltDipPeOnFrames = dipPeOn.Count;
+
+                log(string.Format("Battery Voltage (running): min={0:F2}V (warm min={1:F2}V), avg={2:F2}V, max={3:F2}V",
+                    runV.Min(), summary.VoltMinWarm, summary.VoltAvg, runV.Max()));
+
+                // Print RPM-band breakdown & isolate mechanical high-RPM vs ECM PE load-shedding when dips exist
+                if (summary.VoltMinWarm < 12.6 || dipRows.Count >= 5) {
+                    log("  Voltage by RPM band (warm running):");
+                    int[][] bands = new int[][] { new int[] { 500, 1000 }, new int[] { 1000, 4000 }, new int[] { 4000, 5000 }, new int[] { 5000, 9000 } };
+                    foreach (var b in bands) {
+                        var bv = warmRun.Where(r => r.Item2[rpmCh] >= b[0] && r.Item2[rpmCh] < b[1]).Select(r => r.Item2[voltCh]).OrderBy(v => v).ToArray();
+                        if (bv.Length > 0) {
+                            log(string.Format("    {0,4}-{1,4} RPM (n={2,5}): min={3:F2}V  med={4:F2}V  max={5:F2}V",
+                                b[0], b[1], bv.Length, bv[0], bv[bv.Length / 2], bv[bv.Length - 1]));
+                        }
+                    }
+                    log(string.Format("  Dips <12.6V (RPM>=1500): total={0} frames | >=4000 RPM={1} (PE-OFF={2}) | PE-ON={3}",
+                        dipRows.Count, dipHi.Count, dipPeOffHi.Count, dipPeOn.Count));
+                    if (summary.VoltMinHighRpm < 12.2 && dipPeOffHi.Count >= 5) {
+                        summary.VoltDiagnosis = "MECHANICAL_HIGH_RPM";
+                        log("  [DIAG] High-RPM voltage dropout (>=4000 RPM even with PE OFF) -> mechanical alternator brush bounce/regulator cutout or belt slip (NOT ECM PE load-shedding).");
+                    } else if (dipPeOn.Count >= 5 && dipPeOffHi.Count == 0) {
+                        summary.VoltDiagnosis = "PE_CORRELATED";
+                        log("  [DIAG] PE-correlated voltage drop -> inspect E38 Alternator Voltage Control (Fitted vs Not Fitted), [ECM] 18102 Fuel System Min Voltage & Fuel System Delay.");
+                    } else if (dipRows.Count >= 10 && summary.VoltMinWarm < 12.2) {
+                        summary.VoltDiagnosis = "GENERAL_DROPOUT";
+                        log("  [DIAG] Running voltage sag <12.2V detected -> inspect alternator output, grounds, and belt tension.");
+                    }
+                }
+            }
+        }
+        // Idle Fan-On Heat-Soak & MAF Wash Check (ECT 75-88C vs ECT >= 90C stationary idle)
+        if (ectCh >= 0 && iatCh >= 0 && kmhCh >= 0 && stft1Ch >= 0) {
+            Func<double[], bool> isHotIdle = (d) =>
+                d[kmhCh] < 2.0 && d[rpmCh] >= 500.0 && d[rpmCh] <= 1150.0 &&
+                (tpsCh < 0 || d[tpsCh] < 22.0) && getCmdLambda(d) >= 0.98;
+            var idleLo = rows.Where(r => isHotIdle(r.Item2) && r.Item2[ectCh] >= minEct && r.Item2[ectCh] < 89.0).ToList();
+            var idleHi = rows.Where(r => isHotIdle(r.Item2) && r.Item2[ectCh] >= 90.0).ToList();
+            var idleAll = idleLo.Concat(idleHi).ToList();
+            if (idleAll.Count > 20) {
+                summary.IdleMaxIatC = idleAll.Max(r => r.Item2[iatCh]);
+            }
+            if (idleLo.Count >= 40 && idleHi.Count >= 40) {
+                Func<List<Tuple<long, double[]>>, double> avgTrim = (g) => g.Average(r => {
+                    double t1 = r.Item2[stft1Ch] + (ltft1Ch >= 0 ? r.Item2[ltft1Ch] : 0.0);
+                    double t2 = (stft2Ch >= 0 ? r.Item2[stft2Ch] : r.Item2[stft1Ch]) + (ltft2Ch >= 0 ? r.Item2[ltft2Ch] : (ltft1Ch >= 0 ? r.Item2[ltft1Ch] : 0.0));
+                    return 0.5 * (t1 + t2);
+                });
+                double loTrim = avgTrim(idleLo), hiTrim = avgTrim(idleHi);
+                summary.IdleFanTrimShiftPct = hiTrim - loTrim;
+                double loIat = idleLo.Average(r => r.Item2[iatCh]);
+                double hiIat = idleHi.Average(r => r.Item2[iatCh]);
+                double maxIatF = summary.IdleMaxIatC * 9.0 / 5.0 + 32.0;
+                if (Math.Abs(summary.IdleFanTrimShiftPct) >= 3.0 || summary.IdleMaxIatC >= 60.0) {
+                    log(string.Format("Idle Fan/Heat-Soak Check: ECT 75-88C trim={0:+0.00;-0.00}% (IAT {1:F1}C) vs ECT>=90C trim={2:+0.00;-0.00}% (IAT {3:F1}C, max {4:F0}C/{5:F0}F) | Shift={6:+0.00;-0.00}%",
+                        loTrim, loIat, hiTrim, hiIat, summary.IdleMaxIatC, maxIatF, summary.IdleFanTrimShiftPct));
+                    log("  [DIAG] Significant fan-on idle trim shift or IAT heat-soak (>=60C/140F) -> shield open cone filter from radiator fan wash & check MAF pipe straightness.");
+                }
+            }
+        }
+        // Dead-Headed C5 FPR / Fuel-Pressure Slope Check (idle Hz <= 3300 vs high-load CL Hz >= 7200)
+        if (summary.Bins.Count > 0) {
+            var lowBins = summary.Bins.Values.Where(b => b.Hz > 0 && b.Hz <= 3300 && b.ClHits >= 20).ToList();
+            var hiBins = summary.Bins.Values.Where(b => b.Hz >= 7200 && b.ClHits >= 10).ToList();
+            int lowHits = lowBins.Sum(b => b.ClHits);
+            int hiHits = hiBins.Sum(b => b.ClHits);
+            if (lowHits >= 100 && hiHits >= 40) {
+                double lowAvg = lowBins.Sum(b => b.ClTotPct * b.ClHits) / lowHits;
+                double hiAvg = hiBins.Sum(b => b.ClTotPct * b.ClHits) / hiHits;
+                summary.C5FprTrimSwingPct = hiAvg - lowAvg;
+                if (summary.C5FprTrimSwingPct >= 10.0 && lowAvg <= -6.0) {
+                    log(string.Format("Fuel-Pressure Slope Check: Idle (<=3300Hz) avg={0:+0.00;-0.00}% vs High-Load CL (>=7200Hz) avg={1:+0.00;-0.00}% (swing {2:+0.00;-0.00}%)",
+                        lowAvg, hiAvg, summary.C5FprTrimSwingPct));
+                    log("  [DIAG] Strong idle-rich -> high-load-lean trim slope -> classic dead-headed C5 FPR overrun by high-flow pump (verify idle rail PSI; use [ECM] 33392 or convert to return-style FPR).");
+                }
             }
         }
         if (oilCh >= 0) {
@@ -832,9 +928,13 @@ public class HplUniversalParser {
             checks.Add(string.Format("  [{0,-5}] Oil Pressure:             {1:F1} psi warm idle | {2:F1} psi min WOT", os, summary.OilIdlePsi, summary.OilWotMinPsi));
         }
         if (voltCh >= 0 && summary.VoltAvg > 0) {
-            string vs = (summary.VoltAvg >= 13.4 && summary.VoltAvg <= 15.2) ? "PASS" : "WARN";
-            if (vs == "WARN") score -= 6;
-            checks.Add(string.Format("  [{0,-5}] Charging Voltage:         {1:F2} V running avg", vs, summary.VoltAvg));
+            bool severeDropout = (summary.VoltMinHighRpm > 0 && summary.VoltMinHighRpm < 12.2 && (summary.VoltDipHighRpmFrames >= 10 || summary.VoltDipPeOnFrames >= 10));
+            string vs = severeDropout ? "ALERT" : ((summary.VoltAvg >= 13.4 && summary.VoltAvg <= 15.2 && summary.VoltMinWarm >= 12.5) ? "PASS" : "WARN");
+            if (vs == "WARN") score -= 6; else if (vs == "ALERT") score -= 15;
+            string vNote = severeDropout
+                ? string.Format("{0:F2} V avg (HIGH-RPM DROP min {1:F2}V | {2})", summary.VoltAvg, summary.VoltMinHighRpm, string.IsNullOrEmpty(summary.VoltDiagnosis) ? "DROPOUT" : summary.VoltDiagnosis)
+                : string.Format("{0:F2} V running avg (warm min {1:F2}V)", summary.VoltAvg, summary.VoltMinWarm);
+            checks.Add(string.Format("  [{0,-5}] Charging Voltage:         {1}", vs, vNote));
         }
         summary.HealthScore = Math.Max(0, score);
         log(string.Format("\n=== LOG HEALTH SCORECARD: {0}/100 ===", summary.HealthScore));
@@ -895,7 +995,12 @@ if (-not [string]::IsNullOrWhiteSpace($JsonSummaryOut)) {
         wotKrMax = [Math]::Round($curSum.WotKrMax, 2); allKrMax = [Math]::Round($curSum.AllKrMax, 2); klfEnd = [Math]::Round($curSum.KlfEnd, 3)
         maxIdcPct = [Math]::Round($curSum.MaxIdcPct, 1); peakAirGs = [Math]::Round($curSum.PeakAirGs, 1)
         oilIdlePsi = [Math]::Round($curSum.OilIdlePsi, 1); oilWotMinPsi = [Math]::Round($curSum.OilWotMinPsi, 1)
-        voltAvg = [Math]::Round($curSum.VoltAvg, 2); transientLeanEvents = $curSum.TransientLeanEvents
+        voltAvg = [Math]::Round($curSum.VoltAvg, 2); voltMinWarm = [Math]::Round($curSum.VoltMinWarm, 2)
+        voltMinHighRpm = [Math]::Round($curSum.VoltMinHighRpm, 2); voltDipHighRpmFrames = $curSum.VoltDipHighRpmFrames
+        voltDipPeOffHighRpmFrames = $curSum.VoltDipPeOffHighRpmFrames; voltDipPeOnFrames = $curSum.VoltDipPeOnFrames
+        voltDiagnosis = $curSum.VoltDiagnosis; idleFanTrimShiftPct = [Math]::Round($curSum.IdleFanTrimShiftPct, 2)
+        idleMaxIatC = [Math]::Round($curSum.IdleMaxIatC, 1); c5FprTrimSwingPct = [Math]::Round($curSum.C5FprTrimSwingPct, 2)
+        transientLeanEvents = $curSum.TransientLeanEvents
         bins = $binsOut
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false

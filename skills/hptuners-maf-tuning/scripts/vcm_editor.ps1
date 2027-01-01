@@ -72,6 +72,9 @@ public class VcmWin32 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, StringBuilder lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -84,7 +87,10 @@ public class VcmWin32 {
     public const uint MOUSEEVENTF_LEFTDOWN = 0x02;
     public const uint MOUSEEVENTF_LEFTUP   = 0x04;
     public const uint WM_CLOSE             = 0x0010;
+    public const uint WM_SETTEXT           = 0x000C;
     public const uint WM_GETTEXT           = 0x000D;
+    public const uint WM_COMMAND           = 0x0111;
+    public const uint EN_CHANGE            = 0x0300;
     public const uint BM_CLICK             = 0x00F5;
 
     public static IntPtr FindDialogForPid(uint targetPid, string title) {
@@ -143,6 +149,16 @@ public class VcmWin32 {
         SendMessage(hWnd, WM_GETTEXT, (IntPtr)1024, sb);
         return sb.ToString();
     }
+
+    public static void SetEditTextAndNotify(IntPtr hEdit, string text) {
+        SendMessage(hEdit, WM_SETTEXT, IntPtr.Zero, text);
+        IntPtr parent = GetParent(hEdit);
+        if (parent != IntPtr.Zero) {
+            int ctrlId = GetDlgCtrlID(hEdit);
+            IntPtr wParam = (IntPtr)(((int)EN_CHANGE << 16) | (ctrlId & 0xFFFF));
+            SendMessage(parent, WM_COMMAND, wParam, hEdit);
+        }
+    }
 }
 "@
 }
@@ -170,8 +186,12 @@ function Focus-VcmWindow($proc) {
     }
     [VcmWin32]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
     Start-Sleep -Milliseconds 120
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-    Start-Sleep -Milliseconds 80
+    try {
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+        Start-Sleep -Milliseconds 80
+    } catch {
+        # Locked/unfocused desktop blocks SendKeys; continue safely via UIA/Win32
+    }
 }
 
 function Click-RectCenter($rect) {
@@ -252,6 +272,12 @@ function Resolve-TableWindow($root, [string]$matchText) {
         if ($t.Current.Name -like "*$matchText*") {
             return $t
         }
+    }
+    # Fallback: strip parenthetical qualifiers (e.g., "EQ Ratio (Gas)" -> "EQ Ratio")
+    $baseMatch = ($matchText -replace '\s*\([^)]*\)\s*', ' ').Trim()
+    if (-not [string]::IsNullOrWhiteSpace($baseMatch) -and $baseMatch -ne $matchText) {
+        $hits = @($tables | Where-Object { $_.Current.Name -like "*$baseMatch*" })
+        if ($hits.Count -eq 1) { return $hits[0] }
     }
     $names = ($tables | ForEach-Object { $_.Current.Name }) -join '; '
     throw "No open table matched '$matchText'. Open tables: $names"
@@ -688,7 +714,7 @@ switch ($Action) {
         $origTitle = $proc.MainWindowTitle
         Focus-VcmWindow $proc
 
-        # Open File -> Save As using keyboard accelerator (Alt+F, then A) so we never block on ShowDialog()
+        # Open File -> Save As (fast click on active desktop, automatic UIA Expand + background runspace Invoke fallback on locked desktop)
         $fileMenu = $root.FindFirst(
             [System.Windows.Automation.TreeScope]::Descendants,
             (New-Object System.Windows.Automation.AndCondition(
@@ -697,84 +723,147 @@ switch ($Action) {
             ))
         )
         if (-not $fileMenu) { throw "File menu not found." }
-        Click-RectCenter $fileMenu.Current.BoundingRectangle
-        Start-Sleep -Milliseconds 250
-        $desk = [System.Windows.Automation.AutomationElement]::RootElement
-        $saveAsItem = $desk.FindFirst(
-            [System.Windows.Automation.TreeScope]::Descendants,
-            (New-Object System.Windows.Automation.AndCondition(
-                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
-                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As'))
-            ))
-        )
-        if (-not $saveAsItem) {
+
+        $bgPs = $null
+        $saveMode = 'active'
+        $hDlg = [IntPtr]::Zero
+
+        # Attempt 1: Active-desktop non-blocking menu click
+        try {
+            Click-RectCenter $fileMenu.Current.BoundingRectangle
+            Start-Sleep -Milliseconds 250
+            $desk = [System.Windows.Automation.AutomationElement]::RootElement
             $saveAsItem = $desk.FindFirst(
                 [System.Windows.Automation.TreeScope]::Descendants,
                 (New-Object System.Windows.Automation.AndCondition(
                     (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
-                    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As...'))
+                    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As'))
                 ))
             )
-        }
-        if (-not $saveAsItem) {
-            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-            throw "Save As menu item not found."
-        }
-        # Click by rect (non-blocking unlike UIA InvokePattern.Invoke on ShowDialog!)
-        Click-RectCenter $saveAsItem.Current.BoundingRectangle
-
-        # Wait for Save As (#32770) owned by this VCM Editor PID
-        $hDlg = [IntPtr]::Zero
-        for ($i = 0; $i -lt 25; $i++) {
-            Start-Sleep -Milliseconds 200
-            $hDlg = [VcmWin32]::FindDialogForPid([uint32]$proc.Id, 'Save As')
-            if ($hDlg -ne [IntPtr]::Zero) { break }
-        }
-        if ($hDlg -eq [IntPtr]::Zero) { throw "Save As dialog did not open." }
-
-        $hEdit = [VcmWin32]::FindEdit1001($hDlg)
-        if ($hEdit -eq [IntPtr]::Zero) { throw "File name Edit(1001) not found in Save As dialog." }
-
-        [VcmWin32]::SetForegroundWindow($hDlg) | Out-Null
-        Start-Sleep -Milliseconds 220
-
-        # DPI-proof keyboard focus on File &name: (Alt+N), replace via real clipboard paste (fires EN_CHANGE)
-        [System.Windows.Forms.Clipboard]::SetText($OutPath)
-        [System.Windows.Forms.SendKeys]::SendWait('%n')
-        Start-Sleep -Milliseconds 150
-        [System.Windows.Forms.SendKeys]::SendWait('^a')
-        Start-Sleep -Milliseconds 100
-        [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
-        Start-Sleep -Milliseconds 100
-        [System.Windows.Forms.SendKeys]::SendWait('^v')
-        Start-Sleep -Milliseconds 250
-
-        # HARD SAFETY GATE: verify Edit(1001) equals exact OutPath before committing Save
-        $actualText = [VcmWin32]::GetText($hEdit)
-        if ($actualText -ne $OutPath) {
-            throw "SAFETY ABORT: Save As Edit(1001) read back '$actualText' instead of '$OutPath'!"
-        }
-
-        [System.Windows.Forms.SendKeys]::SendWait('%s')
-
-        # Wait for Confirm Save As (only click Yes if AllowOverwrite) or completion
-        for ($i = 0; $i -lt 25; $i++) {
-            Start-Sleep -Milliseconds 250
-            $hConf = [VcmWin32]::FindDialogForPid([uint32]$proc.Id, 'Confirm Save As')
-            if ($hConf -ne [IntPtr]::Zero) {
-                if ($AllowOverwrite) {
-                    $hYes = [VcmWin32]::FindButtonByText($hConf, '&Yes')
-                    if ($hYes -ne [IntPtr]::Zero) { [VcmWin32]::PostMessage($hYes, [VcmWin32]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
-                } else {
-                    $hNo = [VcmWin32]::FindButtonByText($hConf, '&No')
-                    if ($hNo -ne [IntPtr]::Zero) { [VcmWin32]::PostMessage($hNo, [VcmWin32]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
-                    throw "SAFETY ABORT: Confirm Save As popped up unexpectedly; clicked No to protect existing file."
+            if (-not $saveAsItem) {
+                $saveAsItem = $desk.FindFirst(
+                    [System.Windows.Automation.TreeScope]::Descendants,
+                    (New-Object System.Windows.Automation.AndCondition(
+                        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
+                        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As...'))
+                    ))
+                )
+            }
+            if ($saveAsItem) {
+                Click-RectCenter $saveAsItem.Current.BoundingRectangle
+                for ($i = 0; $i -lt 15; $i++) {
+                    Start-Sleep -Milliseconds 200
+                    $hDlg = [VcmWin32]::FindDialogForPid([uint32]$proc.Id, 'Save As')
+                    if ($hDlg -ne [IntPtr]::Zero) { break }
                 }
             }
-            $pNow = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-            if ((Test-Path $OutPath) -and $pNow.MainWindowTitle -like "*$([System.IO.Path]::GetFileName($OutPath))*") {
-                break
+        } catch {
+            $hDlg = [IntPtr]::Zero
+        }
+
+        # Attempt 2: Locked/unfocused desktop fallback (UIA ExpandCollapse + non-blocking background runspace Invoke)
+        if ($hDlg -eq [IntPtr]::Zero) {
+            $saveMode = 'win32-fallback'
+            $expPat = $null
+            if ($fileMenu.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expPat)) {
+                $expPat.Expand()
+                Start-Sleep -Milliseconds 300
             }
+            $desk = [System.Windows.Automation.AutomationElement]::RootElement
+            $saveAsItem = $desk.FindFirst(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.AndCondition(
+                    (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)),
+                    (New-Object System.Windows.Automation.OrCondition(
+                        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As')),
+                        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Save As...'))
+                    ))
+                ))
+            )
+            if (-not $saveAsItem) { throw "Save As menu item not found (active click and UIA Expand fallback both failed)." }
+            $bgPs = [PowerShell]::Create()
+            [void]$bgPs.AddScript({
+                param($item)
+                Add-Type -AssemblyName UIAutomationClient
+                Add-Type -AssemblyName UIAutomationTypes
+                $inv = $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                $inv.Invoke()
+            }).AddArgument($saveAsItem)
+            $null = $bgPs.BeginInvoke()
+
+            for ($i = 0; $i -lt 25; $i++) {
+                Start-Sleep -Milliseconds 200
+                $hDlg = [VcmWin32]::FindDialogForPid([uint32]$proc.Id, 'Save As')
+                if ($hDlg -ne [IntPtr]::Zero) { break }
+            }
+        }
+
+        try {
+            if ($hDlg -eq [IntPtr]::Zero) { throw "Save As dialog did not open." }
+
+            $hEdit = [VcmWin32]::FindEdit1001($hDlg)
+            if ($hEdit -eq [IntPtr]::Zero) { throw "File name Edit(1001) not found in Save As dialog." }
+
+            [VcmWin32]::SetForegroundWindow($hDlg) | Out-Null
+            Start-Sleep -Milliseconds 220
+
+            # Populate Edit(1001): try real clipboard paste on active desktop, auto-fallback to pure Win32 WM_SETTEXT + EN_CHANGE on locked desktop
+            if ($saveMode -eq 'active') {
+                try {
+                    [System.Windows.Forms.Clipboard]::SetText($OutPath)
+                    [System.Windows.Forms.SendKeys]::SendWait('%n')
+                    Start-Sleep -Milliseconds 150
+                    [System.Windows.Forms.SendKeys]::SendWait('^a')
+                    Start-Sleep -Milliseconds 100
+                    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+                    Start-Sleep -Milliseconds 100
+                    [System.Windows.Forms.SendKeys]::SendWait('^v')
+                    Start-Sleep -Milliseconds 250
+                } catch {
+                    $saveMode = 'win32-fallback'
+                }
+            }
+            if ([VcmWin32]::GetText($hEdit) -ne $OutPath) {
+                $saveMode = 'win32-fallback'
+                [VcmWin32]::SetEditTextAndNotify($hEdit, $OutPath)
+                Start-Sleep -Milliseconds 200
+            }
+
+            # HARD SAFETY GATE: verify Edit(1001) equals exact OutPath before committing Save
+            $actualText = [VcmWin32]::GetText($hEdit)
+            if ($actualText -ne $OutPath) {
+                throw "SAFETY ABORT: Save As Edit(1001) read back '$actualText' instead of '$OutPath'!"
+            }
+
+            # Commit Save: prefer pure Win32 BM_CLICK on '&Save' (works on both active and locked desktops)
+            $hSaveBtn = [VcmWin32]::FindButtonByText($hDlg, '&Save')
+            if ($hSaveBtn -ne [IntPtr]::Zero) {
+                [VcmWin32]::PostMessage($hSaveBtn, [VcmWin32]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+            } else {
+                [System.Windows.Forms.SendKeys]::SendWait('%s')
+            }
+
+            # Wait for Confirm Save As (only click Yes if AllowOverwrite) or completion
+            for ($i = 0; $i -lt 25; $i++) {
+                Start-Sleep -Milliseconds 250
+                $hConf = [VcmWin32]::FindDialogForPid([uint32]$proc.Id, 'Confirm Save As')
+                if ($hConf -ne [IntPtr]::Zero) {
+                    if ($AllowOverwrite) {
+                        $hYes = [VcmWin32]::FindButtonByText($hConf, '&Yes')
+                        if ($hYes -ne [IntPtr]::Zero) { [VcmWin32]::PostMessage($hYes, [VcmWin32]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+                    } else {
+                        $hNo = [VcmWin32]::FindButtonByText($hConf, '&No')
+                        if ($hNo -ne [IntPtr]::Zero) { [VcmWin32]::PostMessage($hNo, [VcmWin32]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+                        throw "SAFETY ABORT: Confirm Save As popped up unexpectedly; clicked No to protect existing file."
+                    }
+                }
+                $pNow = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+                if ((Test-Path $OutPath) -and $pNow.MainWindowTitle -like "*$([System.IO.Path]::GetFileName($OutPath))*") {
+                    break
+                }
+            }
+        } finally {
+            if ($bgPs) { try { $bgPs.Dispose() } catch {} }
         }
 
         if (-not (Test-Path $OutPath)) {
@@ -784,6 +873,7 @@ switch ($Action) {
         $pFinal = Get-Process -Id $proc.Id
         Write-Output (@{
             saved           = $true
+            saveMode        = $saveMode
             previousTitle   = $origTitle
             newTitle        = $pFinal.MainWindowTitle
             path            = $savedInfo.FullName
@@ -817,7 +907,8 @@ switch ($Action) {
             if ($op.subTab)    { $navArgs.SubTab    = [string]$op.subTab }
             if ($op.group)     { $navArgs.Group     = [string]$op.group }
             if ($op.parameter) { $navArgs.Parameter = [string]$op.parameter }
-            $null = & $scriptSelf @navArgs
+            $navJson = (& $scriptSelf @navArgs) -join "`n"
+            $navObj = try { $navJson | ConvertFrom-Json } catch { $null }
 
             if ($op.type -eq 'scalar') {
                 $scArgs = @{ Action = 'set-scalar'; Parameter = [string]$op.parameter; Value = [string]$op.value }
@@ -830,7 +921,13 @@ switch ($Action) {
                 [void]$diffLines.Add("- Before: ``$($scObj.before)`` -> After: ``$($scObj.after)`` (Verified: ``$($scObj.verified)``)")
                 [void]$diffLines.Add("")
             } else {
-                $tMatch = if ($op.tableMatch) { [string]$op.tableMatch } else { [string]$op.parameter }
+                $tMatch = if ($op.tableMatch) {
+                    [string]$op.tableMatch
+                } elseif ($navObj -and $navObj.openTables -and @($navObj.openTables).Count -eq 1) {
+                    [string]@($navObj.openTables)[0]
+                } else {
+                    [string]$op.parameter
+                }
                 # Read BEFORE
                 $rdArgs = @{ Action = 'read-table'; TableMatch = $tMatch }
                 if ($Beta) { $rdArgs.Beta = $true }

@@ -1,9 +1,9 @@
 {
   "name": "hptuners-tuning",
   "displayName": "HP Tuners Log Analyzer & MAF Tuner",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "logo": "assets/logo.png",
-  "description": "Decode binary HP Tuners VCM Scanner (.hpl) datalogs natively on Windows (Stable 5.2 & Beta 5.3.x HPT/AutoSave SS, zero Python required) with dynamic wideband transport-lag alignment, 0-100 Log Health Scorecard, transient tip-in audits, and revision convergence diffing. Automates both VCM Editor (batch manifests, cell-by-cell readback, safety-gated Save As) and read-only VCM Scanner (XML layout merge, connect/repoll/scan, live channel verification, Save Log As), plus deterministic MAF table calculation and telemetry dyno estimation/charts.",
+  "description": "Decode binary HP Tuners VCM Scanner (.hpl) datalogs natively on Windows (Stable 5.2 & Beta 5.3.x HPT/AutoSave SS, zero Python required) with dynamic wideband transport-lag alignment, 0-100 Log Health Scorecard, RPM-vs-PE charging dropout forensics, fan-on IAT/trim & C5 FPR pressure-slope diagnostics, transient tip-in audits, and revision convergence diffing. Automates both VCM Editor (batch manifests, cell-by-cell readback, locked-desktop Win32 safety-gated Save As) and read-only VCM Scanner (XML layout merge, connect/repoll/scan, live channel verification, Save Log As), plus deterministic MAF table calculation and telemetry dyno estimation/charts.",
   "suggestedPrompts": [
     "Interpret this HP Tuners .hpl datalog and show me the MAF calibration errors",
     "Load my channels & master layout in VCM Scanner, connect to the vehicle, repoll, and start scanning",

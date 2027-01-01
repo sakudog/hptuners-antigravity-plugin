@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Automated regression & hygiene test suite for hptuners-tuning plugin (v1.5.0+).
+  Automated regression & hygiene test suite for hptuners-tuning plugin (v1.6.0+).
   Runs offline with zero personal data required, plus optional real .hpl integration tests.
 
 .EXAMPLE
@@ -87,6 +87,21 @@ Assert-Test "vcm_scanner.ps1 merge-layout XML integrity" {
         if (@($chk.DocumentContents.Content).Count -ne 2) { throw "Expected 2 Content panes in merged XML" }
     } finally {
         Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 4b) v1.6.0 Feature Presence Checks (locked-desktop Win32 Save As + Voltage/Fan/C5 diagnostics)
+Assert-Test "vcm_editor.ps1 locked-desktop Win32 Save As & smart table match helpers" {
+    $txt = Get-Content -Raw (Join-Path $scriptsDir "vcm_editor.ps1")
+    foreach ($tok in @("SetEditTextAndNotify", "WM_SETTEXT", "EN_CHANGE", "win32-fallback", "BeginInvoke")) {
+        if ($txt -notmatch [regex]::Escape($tok)) { throw "Missing v1.6.0 vcm_editor helper: $tok" }
+    }
+}
+
+Assert-Test "parse_hpl.ps1 v1.6.0 voltage, fan-wash & C5 FPR diagnostic blocks" {
+    $txt = Get-Content -Raw (Join-Path $scriptsDir "parse_hpl.ps1")
+    foreach ($tok in @("MECHANICAL_HIGH_RPM", "PE_CORRELATED", "IdleFanTrimShiftPct", "C5FprTrimSwingPct")) {
+        if ($txt -notmatch [regex]::Escape($tok)) { throw "Missing v1.6.0 parse_hpl diagnostic: $tok" }
     }
 }
 
