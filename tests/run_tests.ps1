@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Automated regression & hygiene test suite for hptuners-tuning plugin (v1.6.0+).
   Runs offline with zero personal data required, plus optional real .hpl integration tests.
@@ -53,6 +53,38 @@ foreach ($sf in @("parse_hpl.ps1", "calc_maf_update.ps1", "vcm_editor.ps1", "vcm
         if ($err.Count -gt 0) {
             throw (($err | ForEach-Object { $_.Message }) -join "; ")
         }
+    }
+}
+
+Assert-Test "render_customer_dyno.ps1 AST + 1920x1080 & 1080x1920 render check" {
+    $renderer = Join-Path $repoRoot "skills\hptuners-customer-experience\scripts\render_customer_dyno.ps1"
+    if (-not (Test-Path -LiteralPath $renderer)) { throw "Missing renderer: $renderer" }
+    $tok = $null; $err = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($renderer, [ref]$tok, [ref]$err)
+    if ($err.Count -gt 0) { throw (($err | ForEach-Object { $_.Message }) -join "; ") }
+    $tmpD = Join-Path $env:TEMP ("hpt_dyno_" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmpD -Force | Out-Null
+    try {
+        $sp = Join-Path $tmpD "spec.json"
+        $so = @{
+            badgeText = "SYNTH E38"
+            title = "Synthetic LS Estimated Dyno"
+            subtitle = "Test WOT Telemetry"
+            engineSpecLine1 = "7.0L V8 · NA"
+            drivetrainSpecLine1 = "6-Speed Manual"
+            curvePoints = @(@{ rpm = 3000; tq = 440 }, @{ rpm = 5252; tq = 490 }, @{ rpm = 6700; tq = 435 })
+        }
+        [System.IO.File]::WriteAllText($sp, ($so | ConvertTo-Json -Depth 5), $utf8NoBom)
+        & $renderer -SpecJson $sp -Format both -OutDir $tmpD -OutBaseName "TestDyno" | Out-Null
+        Add-Type -AssemblyName System.Drawing
+        $dI = [System.Drawing.Image]::FromFile((Join-Path $tmpD "TestDyno_Desktop_1920x1080.png"))
+        $sI = [System.Drawing.Image]::FromFile((Join-Path $tmpD "TestDyno_Story_1080x1920.png"))
+        try {
+            if ($dI.Width -ne 1920 -or $dI.Height -ne 1080) { throw "Bad desktop dimensions" }
+            if ($sI.Width -ne 1080 -or $sI.Height -ne 1920) { throw "Bad story dimensions" }
+        } finally { $dI.Dispose(); $sI.Dispose() }
+    } finally {
+        Remove-Item -LiteralPath $tmpD -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
